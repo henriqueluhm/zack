@@ -1,11 +1,14 @@
 use crate::app::buffer::Buffer;
 use crate::app::cursor::Cursor;
 use crate::app::file::File;
+use crate::app::leader::Leader;
 use crate::app::modes::normal::NormalMode;
-use crate::app::modes::{Mode, change_mode};
+use crate::app::modes::{EditorMode, Mode, change_mode};
+use crate::app::notification::{NotificationEvent, NotificationState};
 use crate::event::{AppEvent, Event, EventHandler};
 use crate::ui::components::FocusableComponent;
 use crate::ui::components::filename_prompt::FilenamePrompt;
+use crate::ui::components::notification::NotificationHistory;
 use ratatui::DefaultTerminal;
 use ratatui::Frame;
 use std::path::PathBuf;
@@ -13,7 +16,9 @@ use std::path::PathBuf;
 pub mod buffer;
 pub mod cursor;
 pub mod file;
+pub mod leader;
 pub mod modes;
+pub mod notification;
 
 #[derive(Debug)]
 pub struct App {
@@ -24,7 +29,10 @@ pub struct App {
     pub buffer: Buffer,
     pub file: File,
     pub event_handler: EventHandler,
-    pub filename_prompt: FilenamePrompt, // TODO: as component list grows, make a ComponentRegistry
+    pub filename_prompt: FilenamePrompt,
+    pub notifications: NotificationState,
+    pub notification_history: NotificationHistory,
+    pub leader: Leader,
 }
 
 impl Default for App {
@@ -44,6 +52,9 @@ impl App {
             event_handler: EventHandler::new(),
             focus: FocusableComponent::Editor,
             filename_prompt: FilenamePrompt::new(),
+            notifications: NotificationState::new(),
+            notification_history: NotificationHistory::new(),
+            leader: Leader::new(),
         }
     }
 
@@ -56,7 +67,10 @@ impl App {
         Ok(())
     }
 
-    pub fn tick(&self) {}
+    pub fn tick(&mut self) {
+        self.notifications.tick();
+        self.leader.tick();
+    }
 
     pub fn quit(&mut self) {
         self.running = false;
@@ -87,7 +101,26 @@ impl App {
                         self.event_handler.send(event);
                     }
                 }
+                FocusableComponent::NotificationHistory => {
+                    let history_len = self.notifications.history().len();
+                    for event in self
+                        .notification_history
+                        .handle_key(key_event, history_len)
+                    {
+                        self.event_handler.send(event);
+                    }
+                }
                 FocusableComponent::Editor => {
+                    if self.mode.get_current_mode() == EditorMode::Normal {
+                        let (consumed, events) = self.leader.handle_key(key_event);
+                        if consumed {
+                            for event in events {
+                                self.event_handler.send(event);
+                            }
+                            return;
+                        }
+                    }
+
                     for event in self.mode.handle_key(key_event, self.cursor.position) {
                         self.event_handler.send(event);
                     }
@@ -117,8 +150,29 @@ impl App {
 
             AppEvent::ChangeToMode(new_mode) => change_mode(new_mode, self),
 
+            AppEvent::Notification(notification_event) => {
+                self.handle_notification_event(notification_event);
+            }
+
             AppEvent::Quit => self.quit(),
         }
+    }
+
+    fn handle_notification_event(&mut self, event: NotificationEvent) {
+        match &event {
+            NotificationEvent::OpenHistory => {
+                self.notification_history.reset_scroll();
+                self.focus = FocusableComponent::NotificationHistory;
+            }
+            NotificationEvent::CloseHistory => {
+                if self.focus == FocusableComponent::NotificationHistory {
+                    self.focus = FocusableComponent::Editor;
+                }
+            }
+            _ => {}
+        }
+
+        self.notifications.handle_event(event);
     }
 
     fn dispatch_multiple_events(&mut self, events: Vec<AppEvent>) {

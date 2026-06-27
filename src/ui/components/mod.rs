@@ -10,10 +10,14 @@ pub mod editor;
 /// The filename prompt component, used for saving or naming files.
 pub mod filename_prompt;
 
+/// Toast stack and notification history modal.
+pub mod notification;
+
 /// Represents which component in the UI currently has focus.
 /// Used by the main [`App`](crate::app::App) state to direct user input and rendering.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum FocusableComponent {
     Editor,
     FilenamePrompt,
+    NotificationHistory,
 }

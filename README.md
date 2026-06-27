@@ -29,25 +29,3 @@ To open a file on launch:
 ```sh
 cargo run path/to/file.txt
 ```
-
-1. **Strong Unit Test Coverage**
-
-2. **Documentation with `cargo doc`**
-
-- Add comprehensive Rust documentation comments for all public modules, structs, and functions.
-- Enable easier understanding for future maintenance.
-
-3. **Robust Error Handling and Application State**
-
-- Implement meaningful error propagation and handling throughout the codebase.
-- Add UI elements such as status bars or notifications to display warnings, errors, and application states.
-
-4. **Basic Continuous Integration (CI) Pipeline**
-
-- Set up automated CI workflows (e.g., GitHub Actions) to run linting, formatting checks, and tests on every pull request.
-- Increase development velocity and code quality with automated feedback.
-
-5. **Download and Install Guide**
-
-- Document how to build and install **zack** via `cargo install` or other methods.
-- Prepare for wider distribution and easier adoption.

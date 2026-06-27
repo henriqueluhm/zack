@@ -16,7 +16,12 @@
 //! Create a `File` instance with an optional path, call `handle_event`
 //! with save events to persist buffer content.
 
-use crate::{app::buffer::Buffer, event::AppEvent, ui::components::FocusableComponent};
+use crate::{
+    app::buffer::Buffer,
+    app::notification::{notify_error, notify_success},
+    event::AppEvent,
+    ui::components::FocusableComponent,
+};
 use std::path::PathBuf;
 
 #[derive(Debug)]
@@ -70,11 +75,8 @@ impl File {
     fn save_file(&self, buffer: &Buffer) -> Vec<AppEvent> {
         match &self.path {
             Some(path) => match self.write_to_file(path, buffer) {
-                Ok(_) => vec![],
-                Err(err) => {
-                    eprintln!("Failed to save file: {}", err);
-                    vec![]
-                }
+                Ok(_) => vec![notify_success(format!("Saved {}", path.display()))],
+                Err(err) => vec![notify_error(format!("Failed to save: {err}"))],
             },
 
             None => vec![AppEvent::ChangeFocus(FocusableComponent::FilenamePrompt)],
@@ -99,6 +101,7 @@ impl File {
 mod tests {
     use super::*;
     use crate::app::buffer::Buffer;
+    use crate::app::notification::{NotificationEvent, NotificationLevel};
     use std::path::PathBuf;
 
     fn create_buffer_with_text(text: &str) -> Buffer {
@@ -121,7 +124,7 @@ mod tests {
     }
 
     #[test]
-    fn should_return_empty_events_when_saving_to_valid_path() {
+    fn should_return_success_notification_when_saving_to_valid_path() {
         let path = PathBuf::from("test_save.txt");
         let mut file = File::new(Some(path.clone()));
         let buffer = create_buffer_with_text("Hello, Zack!");
@@ -130,7 +133,14 @@ mod tests {
 
         let events = file.handle_event(FileEvent::Save, &buffer);
 
-        assert!(events.is_empty());
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            AppEvent::Notification(NotificationEvent::Show {
+                message,
+                level: NotificationLevel::Success,
+            }) if message.contains("test_save.txt")
+        ));
 
         let saved_content = std::fs::read_to_string(&path).expect("File should exist");
 
@@ -149,7 +159,14 @@ mod tests {
 
         let events = file.handle_event(FileEvent::SaveAs(path.clone()), &buffer);
 
-        assert!(events.is_empty());
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            AppEvent::Notification(NotificationEvent::Show {
+                level: NotificationLevel::Success,
+                ..
+            })
+        ));
         assert_eq!(file.path, Some(path.clone()));
 
         let saved_content = std::fs::read_to_string(&path).expect("File should exist");
@@ -157,6 +174,24 @@ mod tests {
         assert_eq!(saved_content, "New content");
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn should_emit_error_notification_when_save_fails() {
+        let path = PathBuf::from("/proc/self/mem");
+        let mut file = File::new(Some(path));
+        let buffer = create_buffer_with_text("cannot save here");
+
+        let events = file.handle_event(FileEvent::Save, &buffer);
+
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            AppEvent::Notification(NotificationEvent::Show {
+                level: NotificationLevel::Error,
+                message,
+            }) if message.contains("Failed to save")
+        ));
     }
 
     #[test]
