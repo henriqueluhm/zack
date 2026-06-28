@@ -1,14 +1,4 @@
-//! Buffer management module for the Zack text editor.
-//!
-//! This module defines the [`Buffer`] struct, which wraps a [`Rope`] from the
-//! [`ropey`](https://docs.rs/ropey) crate to efficiently manage and manipulate
-//! large and mutable text content. It supports inserting and deleting characters
-//! or lines, querying line and column bounds, and converting logical positions
-//! to rope indices.
-//!
-//! It also defines [`BufferEvent`], an enum representing edit operations that
-//! can be dispatched to the buffer. These events are translated into
-//! [`AppEvent`]s to propagate changes and trigger UI or cursor updates.
+//! Rope-backed text buffer and [`BufferEvent`] edit operations.
 
 use crate::{
     event::{AppEvent, CursorEvent},
@@ -26,7 +16,7 @@ pub struct Buffer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BufferEvent {
     /// Inserts a character at a given position.
-    InsertChar { char: char, position: Position },
+    InsertChar { ch: char, position: Position },
 
     /// Deletes a character at a given position.
     DeleteChar { position: Position },
@@ -89,8 +79,8 @@ impl Buffer {
             BufferEvent::OpenLineAbove { line } => {
                 events.extend(self.open_line_above(line));
             }
-            BufferEvent::InsertChar { char, position } => {
-                events.extend(self.insert_char(char, position));
+            BufferEvent::InsertChar { ch, position } => {
+                events.extend(self.insert_char(ch, position));
             }
             BufferEvent::DeleteChar { position } => events.extend(self.delete_char(position)),
             BufferEvent::DeleteForwardChar { position } => {
@@ -105,7 +95,6 @@ impl Buffer {
         events
     }
 
-    /// Returns the total number of lines in the buffer.
     pub fn len_lines(&self) -> usize {
         self.rope.len_lines()
     }
@@ -129,14 +118,8 @@ impl Buffer {
         if last_char == '\n' { len - 1 } else { len }
     }
 
-    /// Returns a `Lines` iterator over the rope buffer.
     pub fn lines(&self) -> Lines<'_> {
         self.rope.lines()
-    }
-
-    /// Returns a reference to the internal rope structure.
-    pub fn as_rope(&self) -> &Rope {
-        &self.rope
     }
 
     /// Returns the character at a buffer position, if one exists.
@@ -380,11 +363,11 @@ mod tests {
         let mut buffer = create_buffer_with_text("Hello, Zack!");
 
         let events = buffer.handle_event(BufferEvent::InsertChar {
-            char: 'x',
+            ch: 'x',
             position: pos(0, 0),
         });
 
-        let text = buffer.as_rope().to_string();
+        let text = buffer.content();
 
         assert_eq!(text, "xHello, Zack!");
         assert_eq!(events, vec![AppEvent::Cursor(CursorEvent::MoveRight)]);
@@ -415,7 +398,7 @@ mod tests {
             position: pos(0, 1),
         });
 
-        let text = buffer.as_rope().to_string();
+        let text = buffer.content();
 
         assert_eq!(text, "ello, Zack!");
     }
@@ -428,7 +411,7 @@ mod tests {
             position: pos(1, 0),
         });
 
-        let text = buffer.as_rope().to_string();
+        let text = buffer.content();
 
         assert_eq!(text, "HelloWorld");
 
@@ -491,7 +474,7 @@ mod tests {
             position: pos(0, 1),
         });
 
-        assert_eq!(buffer.as_rope().to_string(), "hllo");
+        assert_eq!(buffer.content(), "hllo");
     }
 
     #[test]
@@ -500,7 +483,7 @@ mod tests {
 
         let events = buffer.handle_event(BufferEvent::DeleteLine { line: 1 });
 
-        assert_eq!(buffer.as_rope().to_string(), "alpha\ngamma");
+        assert_eq!(buffer.content(), "alpha\ngamma");
         assert!(events.contains(&AppEvent::Cursor(CursorEvent::SetLinePosition(1))));
     }
 
@@ -510,7 +493,7 @@ mod tests {
 
         buffer.handle_event(BufferEvent::DeleteLine { line: 0 });
 
-        assert_eq!(buffer.as_rope().to_string(), "");
+        assert_eq!(buffer.content(), "");
     }
 
     #[test]
