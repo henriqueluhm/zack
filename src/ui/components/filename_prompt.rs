@@ -1,8 +1,6 @@
 //! Filename prompt component rendering logic.
 //!
-//! This module defines the `FilenamePrompt` component. This component is shown when the user is prompted to enter a file name
-//! to save the current buffer. It handles basic input editing and renders
-//! the UI prompt at the bottom of the terminal window.
+//! Centered modal for entering a save path when the buffer has no file path yet.
 
 use crate::event::AppEvent;
 use crate::ui::components::FocusableComponent;
@@ -10,10 +8,12 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::buffer::Buffer;
 use ratatui::{
     layout::{Alignment, Rect},
-    style::{Color, Stylize},
-    widgets::{Block, BorderType, Paragraph, Widget},
+    style::{Color, Style, Stylize},
+    widgets::{Block, BorderType, Clear, Paragraph, Widget},
 };
 use std::path::PathBuf;
+
+const PROMPT_HEIGHT: u16 = 3;
 
 #[derive(Debug)]
 pub struct FilenamePrompt {
@@ -24,6 +24,39 @@ pub struct FilenamePrompt {
 impl Default for FilenamePrompt {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Width fraction for the save-as modal: wider on small terminals.
+fn prompt_width_fraction(area_width: u16) -> f32 {
+    if area_width < 30 {
+        0.95
+    } else if area_width < 60 {
+        0.7
+    } else {
+        0.5
+    }
+}
+
+/// Centers a compact modal sized for a single-line filename input.
+fn filename_prompt_rect(area: Rect) -> Rect {
+    let margin = if area.width < 40 || area.height < 15 {
+        1
+    } else {
+        2
+    };
+    
+    let max_width = area.width.saturating_sub(margin * 2).max(1);
+    let max_height = area.height.saturating_sub(margin * 2).max(PROMPT_HEIGHT);
+    let desired_width = ((area.width as f32) * prompt_width_fraction(area.width)).ceil() as u16;
+    let width = desired_width.clamp(12.min(max_width), max_width);
+    let height = PROMPT_HEIGHT.min(max_height);
+
+    Rect {
+        x: area.x + (area.width.saturating_sub(width)) / 2,
+        y: area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
     }
 }
 
@@ -74,33 +107,23 @@ impl FilenamePrompt {
         }
     }
 
-    /// Renders the filename prompt at the bottom of the screen.
-    ///
-    /// This includes a block with borders and a "Save as:" label followed
-    /// by the current user input.
-    ///
-    /// The prompt is drawn 3 lines from the bottom, inset by 2 columns on each side.
+    /// Renders the save-as prompt as a centered modal over the editor.
     pub fn render(&self, area: Rect, buf: &mut Buffer) {
-        let input = format!("Save as: {}", self.input);
-        let prompt = Paragraph::new(input)
+        let modal_area = filename_prompt_rect(area);
+
+        Clear.render(modal_area, buf);
+
+        Paragraph::new(self.input.as_str())
             .block(
-                Block::default()
-                    .border_type(BorderType::Plain)
-                    .title("Filename")
-                    .title_alignment(Alignment::Left),
+                Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(Color::DarkGray))
+                    .title(" Save as ")
+                    .title_alignment(Alignment::Center),
             )
             .fg(Color::Yellow)
-            .bg(Color::Black)
-            .alignment(Alignment::Left);
-
-        let area = Rect {
-            x: 2,
-            y: area.height.saturating_sub(3),
-            width: area.width.saturating_sub(4),
-            height: 3,
-        };
-
-        prompt.render(area, buf);
+            .alignment(Alignment::Left)
+            .render(modal_area, buf);
     }
 }
 
@@ -192,5 +215,26 @@ mod tests {
         let events = prompt.handle_key(key(KeyCode::Tab));
 
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn should_center_prompt_modal_on_screen() {
+        let area = Rect::new(0, 0, 80, 24);
+        let modal = filename_prompt_rect(area);
+
+        assert_eq!(modal.width, 40);
+        assert_eq!(modal.height, PROMPT_HEIGHT);
+        assert_eq!(modal.x, 20);
+        assert_eq!(modal.y, 10);
+    }
+
+    #[test]
+    fn should_use_nearly_full_width_on_small_terminals_for_prompt() {
+        let area = Rect::new(0, 0, 24, 10);
+        let modal = filename_prompt_rect(area);
+
+        assert_eq!(modal.width, 22);
+        assert_eq!(modal.x, 1);
+        assert_eq!(modal.y, 3);
     }
 }
