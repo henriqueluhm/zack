@@ -12,6 +12,8 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, Paragraph, Widget, Wrap},
 };
 
+const TOAST_HEIGHT: u16 = 3;
+
 fn level_color(level: NotificationLevel) -> Color {
     match level {
         NotificationLevel::Error => Color::Red,
@@ -33,6 +35,56 @@ fn truncate_message(message: &str, max_width: usize) -> String {
     }
     let take = max_width - 1;
     format!("{}…", message.chars().take(take).collect::<String>())
+}
+
+/// Width fraction for toast stack: wider on small terminals so text stays readable.
+fn toast_width_fraction(area_width: u16) -> f32 {
+    if area_width < 30 {
+        0.95
+    } else if area_width < 60 {
+        0.65
+    } else {
+        0.4
+    }
+}
+
+/// Computes toast width in columns, always within the drawable area.
+fn toast_max_width(area_width: u16) -> u16 {
+    if area_width <= 2 {
+        return 0;
+    }
+
+    let available = area_width.saturating_sub(2);
+    let desired = ((area_width as f32) * toast_width_fraction(area_width)).ceil() as u16;
+
+    desired.clamp(8.min(available), available)
+}
+
+/// Centers a modal that fills most of the screen, with tighter margins on small terminals.
+fn history_modal_rect(area: Rect) -> Rect {
+    let margin = if area.width < 40 || area.height < 15 {
+        1
+    } else {
+        2
+    };
+
+    let modal_width = area.width.saturating_sub(margin * 2).max(1);
+    let modal_height = area.height.saturating_sub(margin * 2).max(3);
+    
+    Rect {
+        x: area.x + (area.width.saturating_sub(modal_width)) / 2,
+        y: area.y + (area.height.saturating_sub(modal_height)) / 2,
+        width: modal_width,
+        height: modal_height,
+    }
+}
+
+fn history_modal_title(area_width: u16, count: usize) -> String {
+    if area_width < 44 {
+        format!(" Notifications ({count}) ")
+    } else {
+        format!(" Notifications ({count}) — j/k scroll, Esc close ")
+    }
 }
 
 #[derive(Debug, Default)]
@@ -84,16 +136,17 @@ impl NotificationHistory {
             return;
         }
 
-        let max_width = ((area.width as f32) * 0.4).ceil() as u16;
-        let max_width = max_width.clamp(20, area.width.saturating_sub(2));
-        let toast_height = 3u16;
+        let max_width = toast_max_width(area.width);
+        if max_width == 0 {
+            return;
+        }
 
         for (index, notification) in visible.iter().enumerate() {
             let bottom_index = visible.len() - 1 - index;
             let y = area
                 .height
-                .saturating_sub(2)
-                .saturating_sub((bottom_index as u16 + 1) * toast_height);
+                .saturating_sub(1)
+                .saturating_sub((bottom_index as u16 + 1) * TOAST_HEIGHT);
 
             if y == 0 && bottom_index > 0 {
                 break;
@@ -103,31 +156,19 @@ impl NotificationHistory {
                 x: area.width.saturating_sub(max_width + 1),
                 y,
                 width: max_width,
-                height: toast_height,
+                height: TOAST_HEIGHT,
             };
 
-            render_toast(*notification, toast_area, buf, max_width as usize);
+            render_toast(notification, toast_area, buf, max_width as usize);
         }
     }
 
-    pub fn render_history_modal(
-        &self,
-        state: &NotificationState,
-        area: Rect,
-        buf: &mut Buffer,
-    ) {
-        let modal_width = area.width.saturating_sub(4).clamp(30, area.width);
-        let modal_height = area.height.saturating_sub(4).clamp(8, area.height);
-        let modal_area = Rect {
-            x: (area.width - modal_width) / 2,
-            y: (area.height - modal_height) / 2,
-            width: modal_width,
-            height: modal_height,
-        };
+    pub fn render_history_modal(&self, state: &NotificationState, area: Rect, buf: &mut Buffer) {
+        let modal_area = history_modal_rect(area);
 
         Clear.render(modal_area, buf);
 
-        let inner_height = modal_height.saturating_sub(2) as usize;
+        let inner_height = modal_area.height.saturating_sub(2) as usize;
         let history = state.history();
         let visible_lines: Vec<Line> = history
             .iter()
@@ -146,15 +187,13 @@ impl NotificationHistory {
             visible_lines
         };
 
-        let title = format!(
-            " Notifications ({}) — j/k scroll, Esc close ",
-            history.len()
-        );
+        let title = history_modal_title(modal_area.width, history.len());
 
         Paragraph::new(body)
             .block(
-                Block::default()
+                Block::bordered()
                     .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(Color::DarkGray))
                     .title(title)
                     .title_alignment(Alignment::Center),
             )
@@ -164,14 +203,19 @@ impl NotificationHistory {
 }
 
 fn render_toast(notification: &Notification, area: Rect, buf: &mut Buffer, max_width: usize) {
-    let message = truncate_message(&notification.message, max_width.saturating_sub(6));
+    let label_len = notification.level.label().len() + 3; // "[XX] "
+    let message = truncate_message(
+        &notification.message,
+        max_width.saturating_sub(2).saturating_sub(label_len),
+    );
     let text = format!("[{}] {}", notification.level.label(), message);
     let color = level_color(notification.level);
 
     Paragraph::new(text)
         .block(
-            Block::default()
-                .border_type(BorderType::Plain)
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(color))
                 .style(Style::default().fg(color)),
         )
         .style(Style::default().fg(color).add_modifier(Modifier::BOLD))
@@ -219,5 +263,66 @@ mod tests {
 
         history.handle_key(key(KeyCode::Char('k')), 5);
         assert_eq!(history.scroll_offset, 0);
+    }
+
+    #[test]
+    fn should_use_nearly_full_width_on_small_terminals_for_toasts() {
+        assert_eq!(toast_max_width(20), 18);
+        assert_eq!(toast_max_width(24), 22);
+    }
+
+    #[test]
+    fn should_use_fraction_width_on_large_terminals_for_toasts() {
+        assert_eq!(toast_max_width(120), 48);
+    }
+
+    #[test]
+    fn should_return_zero_toast_width_when_area_too_narrow() {
+        assert_eq!(toast_max_width(2), 0);
+        assert_eq!(toast_max_width(0), 0);
+    }
+
+    #[test]
+    fn should_fit_history_modal_on_small_terminals() {
+        let area = Rect::new(0, 0, 25, 10);
+        let modal = history_modal_rect(area);
+
+        assert_eq!(modal.width, 23);
+        assert_eq!(modal.height, 8);
+        assert_eq!(modal.x, 1);
+        assert_eq!(modal.y, 1);
+    }
+
+    #[test]
+    fn should_use_tight_margins_on_small_terminals_for_history_modal() {
+        let area = Rect::new(0, 0, 30, 12);
+        let modal = history_modal_rect(area);
+
+        assert_eq!(modal.width, 28);
+        assert_eq!(modal.height, 10);
+    }
+
+    #[test]
+    fn should_use_short_title_on_narrow_history_modal() {
+        assert_eq!(history_modal_title(30, 3), " Notifications (3) ");
+    }
+
+    #[test]
+    fn should_use_full_title_on_wide_history_modal() {
+        assert_eq!(
+            history_modal_title(80, 5),
+            " Notifications (5) — j/k scroll, Esc close "
+        );
+    }
+
+    #[test]
+    fn should_center_history_modal_on_large_terminals() {
+        let area = Rect::new(0, 0, 80, 24);
+        let modal = history_modal_rect(area);
+
+        assert_eq!(modal.width, 76);
+        assert_eq!(modal.height, 20);
+        assert_eq!(modal.x, 2);
+        assert_eq!(modal.y, 2);
     }
 }
