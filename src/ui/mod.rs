@@ -18,18 +18,18 @@ impl Widget for &App {
         Editor::render(self, area, buf);
 
         let hide_toasts = matches!(
-            self.focus,
+            self.focus(),
             FocusableComponent::NotificationHistory | FocusableComponent::FilenamePrompt
         );
-        NotificationHistory::render_toasts(&self.notifications, area, buf, hide_toasts);
+        NotificationHistory::render_toasts(self.notifications(), area, buf, hide_toasts);
 
-        if self.focus == FocusableComponent::FilenamePrompt {
-            self.filename_prompt.render(area, buf);
+        if self.focus() == FocusableComponent::FilenamePrompt {
+            self.filename_prompt().render(area, buf);
         }
 
-        if self.focus == FocusableComponent::NotificationHistory {
-            self.notification_history
-                .render_history_modal(&self.notifications, area, buf);
+        if self.focus() == FocusableComponent::NotificationHistory {
+            self.notification_history()
+                .render_history_modal(self.notifications(), area, buf);
         }
     }
 }

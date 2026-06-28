@@ -19,8 +19,7 @@ use std::io::{Write, stdout};
 /// Represents the text cursor, tracking its current line and column position.
 #[derive(Debug)]
 pub struct Cursor {
-    /// Current position of the cursor in the buffer.
-    pub position: Position,
+    position: Position,
 }
 
 /// Events that can trigger cursor movement or repositioning.
@@ -65,6 +64,10 @@ impl Cursor {
         Self {
             position: Position::new(0, 0),
         }
+    }
+
+    pub fn position(&self) -> Position {
+        self.position
     }
 
     /// Handles a `CursorEvent`, possibly adjusting the cursor's position.
@@ -122,6 +125,9 @@ impl Cursor {
     }
 
     /// Renders the cursor at the correct screen position with appropriate style.
+    ///
+    /// Returns an error when the terminal rejects cursor styling (e.g. disconnected
+    /// stdout). Callers should log and continue — the frame is already drawn.
     pub fn render_cursor(
         &self,
         frame: &mut Frame,
@@ -129,14 +135,14 @@ impl Cursor {
         title: &str,
         mode_label: &str,
         viewport: &Viewport,
-    ) {
+    ) -> std::io::Result<()> {
         let cursor_position =
             self.calculate_cursor_position(frame.area(), title, mode_label, viewport);
 
         let mut stdout = stdout();
         frame.set_cursor_position(cursor_position);
-        stdout.queue(self.set_cursor_style(current_mode)).unwrap();
-        stdout.flush().unwrap();
+        stdout.queue(self.set_cursor_style(current_mode))?;
+        stdout.flush()
     }
 
     fn move_left(&mut self) -> Vec<AppEvent> {

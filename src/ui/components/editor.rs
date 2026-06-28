@@ -37,17 +37,17 @@ impl Editor {
 
     /// Renders the editor component onto the provided area of the screen.
     pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
-        let title = app.file.title_label();
-        let mode_label = app.mode.get_mode_label();
+        let title = app.file().title_label();
+        let mode_label = app.mode().get_mode_label();
         let block = editor_block(&title, mode_label);
 
         let mut text = String::new();
-        for line in app.buffer.lines() {
+        for line in app.buffer().lines() {
             text.push_str(&line.to_string());
         }
 
-        let scroll_top = app.viewport.scroll_top.min(u16::MAX as usize) as u16;
-        let scroll_left = app.viewport.scroll_left.min(u16::MAX as usize) as u16;
+        let scroll_top = app.viewport().scroll_top.min(u16::MAX as usize) as u16;
+        let scroll_left = app.viewport().scroll_left.min(u16::MAX as usize) as u16;
 
         Paragraph::new(text)
             .block(block)

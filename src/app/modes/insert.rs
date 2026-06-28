@@ -31,8 +31,8 @@ impl Mode for InsertMode {
             KeyCode::Backspace => events.push(AppEvent::Buffer(BufferEvent::DeleteChar {
                 position: current_cursor_position,
             })),
-            KeyCode::Char(char) => events.push(AppEvent::Buffer(BufferEvent::InsertChar {
-                char,
+            KeyCode::Char(ch) => events.push(AppEvent::Buffer(BufferEvent::InsertChar {
+                ch,
                 position: current_cursor_position,
             })),
             KeyCode::Enter => events.push(AppEvent::Buffer(BufferEvent::InsertNewline {

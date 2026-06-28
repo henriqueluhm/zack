@@ -1,20 +1,4 @@
-//! File management module for the Zack text editor.
-//!
-//! This module provides the [`File`] struct responsible for managing the
-//! file path and saving the buffer content to disk. It defines
-//! [`FileEvent`] variants to represent save operations, including saving
-//! to the current path or saving as a new file.
-//!
-//! # Overview
-//!
-//! - `File` holds an optional path to the current file being edited.
-//! - Handles events to save the buffer content to disk.
-//! - If no path is set, requests focus change to the filename prompt UI.
-//!
-//! # Usage
-//!
-//! Create a `File` instance with an optional path, call `handle_event`
-//! with save events to persist buffer content.
+//! File path, dirty flag, and save/save-as operations.
 
 use crate::{
     app::buffer::Buffer,
@@ -25,16 +9,12 @@ use crate::{
 use std::path::PathBuf;
 
 #[derive(Debug)]
-/// Represents the currently loaded file in the editor.
 pub struct File {
-    /// Optional path to the file on disk.
     pub path: Option<PathBuf>,
-    /// Whether buffer content differs from the last successful save.
     pub dirty: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-/// Events related to file operations.
 pub enum FileEvent {
     /// Save the file to the existing path.
     Save,
@@ -43,15 +23,12 @@ pub enum FileEvent {
 }
 
 impl Default for File {
-    /// Creates a new `File` with no path set.
     fn default() -> Self {
         Self::new(None)
     }
 }
 
 impl File {
-    /// Creates a new `File` instance with an optional path.
-    ///
     /// When a path is given but the file does not exist yet (e.g. `cargo run new.txt`),
     /// the buffer starts dirty so the title shows `● new.txt` until first save.
     pub fn new(path: Option<PathBuf>) -> Self {
@@ -60,7 +37,6 @@ impl File {
         Self { path, dirty }
     }
 
-    /// Marks the buffer as modified since the last save.
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
     }
