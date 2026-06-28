@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+echo "pre-push: checking format (cargo fmt --check)"
+cargo fmt -- --check
+
+echo "pre-push: running clippy"
+cargo clippy
+
+echo "pre-push: running tests"
+cargo test
+
+echo "pre-push: all checks passed."
