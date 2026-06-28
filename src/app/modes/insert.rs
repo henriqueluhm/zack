@@ -16,7 +16,7 @@ impl Mode for InsertMode {
         EditorMode::Insert
     }
 
-    fn handle_key(&self, key: KeyEvent, current_cursor_position: Position) -> Vec<AppEvent> {
+    fn handle_key(&mut self, key: KeyEvent, current_cursor_position: Position) -> Vec<AppEvent> {
         let mut events = vec![];
 
         match key.code {

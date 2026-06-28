@@ -97,11 +97,7 @@ impl NotificationState {
         let id = self.next_id;
         self.next_id += 1;
 
-        self.history.push(Notification {
-            id,
-            message,
-            level,
-        });
+        self.history.push(Notification { id, message, level });
 
         if self.history.len() > MAX_HISTORY {
             let overflow = self.history.len() - MAX_HISTORY;
@@ -202,7 +198,10 @@ mod tests {
 
         assert_eq!(state.visible.len(), MAX_VISIBLE);
         assert_eq!(state.history().len(), 7);
-        assert_eq!(state.visible_notifications().last().unwrap().message, "msg 6");
+        assert_eq!(
+            state.visible_notifications().last().unwrap().message,
+            "msg 6"
+        );
     }
 
     #[test]

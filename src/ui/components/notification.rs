@@ -70,7 +70,7 @@ fn history_modal_rect(area: Rect) -> Rect {
 
     let modal_width = area.width.saturating_sub(margin * 2).max(1);
     let modal_height = area.height.saturating_sub(margin * 2).max(3);
-    
+
     Rect {
         x: area.x + (area.width.saturating_sub(modal_width)) / 2,
         y: area.y + (area.height.saturating_sub(modal_height)) / 2,

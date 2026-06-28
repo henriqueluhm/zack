@@ -15,7 +15,7 @@ impl Mode for VisualMode {
         EditorMode::Visual
     }
 
-    fn handle_key(&self, key: KeyEvent, _: Position) -> Vec<AppEvent> {
+    fn handle_key(&mut self, key: KeyEvent, _: Position) -> Vec<AppEvent> {
         let mut events = vec![];
 
         if key.code == KeyCode::Esc {

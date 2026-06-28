@@ -45,7 +45,7 @@ fn filename_prompt_rect(area: Rect) -> Rect {
     } else {
         2
     };
-    
+
     let max_width = area.width.saturating_sub(margin * 2).max(1);
     let max_height = area.height.saturating_sub(margin * 2).max(PROMPT_HEIGHT);
     let desired_width = ((area.width as f32) * prompt_width_fraction(area.width)).ceil() as u16;

@@ -78,9 +78,9 @@ impl Leader {
                         self.reset();
                         return (true, vec![]);
                     }
-                    KeyCode::Char('n') => vec![AppEvent::Notification(
-                        NotificationEvent::DismissVisible,
-                    )],
+                    KeyCode::Char('n') => {
+                        vec![AppEvent::Notification(NotificationEvent::DismissVisible)]
+                    }
                     KeyCode::Char('h') => {
                         vec![AppEvent::Notification(NotificationEvent::OpenHistory)]
                     }
@@ -96,10 +96,10 @@ impl Leader {
         if self.state == LeaderState::Idle {
             return;
         }
-        if let Some(last) = self.last_key_at {
-            if last.elapsed() > LEADER_TIMEOUT {
-                self.reset();
-            }
+        if let Some(last) = self.last_key_at
+            && last.elapsed() > LEADER_TIMEOUT
+        {
+            self.reset();
         }
     }
 

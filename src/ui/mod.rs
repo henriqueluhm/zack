@@ -6,11 +6,7 @@
 
 use crate::{
     app::App,
-    ui::components::{
-        FocusableComponent,
-        editor::Editor,
-        notification::NotificationHistory,
-    },
+    ui::components::{FocusableComponent, editor::Editor, notification::NotificationHistory},
 };
 use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
 
@@ -21,7 +17,10 @@ impl Widget for &App {
     fn render(self, area: Rect, buf: &mut Buffer) {
         Editor::render(self, area, buf);
 
-        let hide_toasts = self.focus == FocusableComponent::NotificationHistory;
+        let hide_toasts = matches!(
+            self.focus,
+            FocusableComponent::NotificationHistory | FocusableComponent::FilenamePrompt
+        );
         NotificationHistory::render_toasts(&self.notifications, area, buf, hide_toasts);
 
         if self.focus == FocusableComponent::FilenamePrompt {
