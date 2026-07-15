@@ -17,3 +17,6 @@ simplelog = { version = "0.12", optional = true }
 [features]
 default = []
 debug-logs = ["simplelog"]
+
+[dev-dependencies]
+tempfile = "3"
