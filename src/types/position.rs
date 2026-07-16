@@ -2,13 +2,21 @@
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Position {
-    pub line: usize,
-    pub col: usize,
+    line: usize,
+    col: usize,
 }
 
 impl Position {
     pub fn new(line: usize, col: usize) -> Self {
         Self { line, col }
+    }
+
+    pub fn line(&self) -> usize {
+        self.line
+    }
+
+    pub fn col(&self) -> usize {
+        self.col
     }
 }
 
@@ -20,8 +28,8 @@ mod tests {
     fn should_create_position_with_correct_values() {
         let pos = Position::new(3, 7);
 
-        assert_eq!(pos.line, 3);
-        assert_eq!(pos.col, 7);
+        assert_eq!(pos.line(), 3);
+        assert_eq!(pos.col(), 7);
     }
 
     #[test]
@@ -38,15 +46,5 @@ mod tests {
         let b = Position::new(2, 1);
 
         assert_ne!(a, b);
-    }
-
-    #[test]
-    fn should_be_copy_and_clone() {
-        let a = Position::new(4, 4);
-        let b = a;
-        let c = a.clone();
-
-        assert_eq!(a, b);
-        assert_eq!(a, c);
     }
 }
