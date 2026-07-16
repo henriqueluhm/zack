@@ -43,4 +43,11 @@ impl Mode for InsertMode {
 
         events
     }
+
+    fn handle_paste(&mut self, text: String, cursor: Position) -> Vec<AppEvent> {
+        vec![AppEvent::Buffer(BufferEvent::InsertText {
+            text,
+            position: cursor,
+        })]
+    }
 }

@@ -1,20 +1,11 @@
+mod pending;
+
 use super::Mode;
-use crate::event::{AppEvent, BufferEvent, FileEvent};
+use crate::event::{AppEvent, BufferEvent, FileEvent, RegisterEvent, UndoRedoAction};
 use crate::types::position::Position;
 use crate::{app::modes::EditorMode, event::CursorEvent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum PendingKey {
-    #[default]
-    None,
-    G,
-    D,
-    FindForward,
-    FindBackward,
-    TillForward,
-    TillBackward,
-}
+use pending::{PendingKey, resolve_pending};
 
 #[derive(Debug, Default)]
 pub struct NormalMode {
@@ -41,84 +32,63 @@ impl Mode for NormalMode {
     }
 
     fn handle_key(&mut self, key: KeyEvent, cursor: Position) -> Vec<AppEvent> {
-        if let KeyCode::Char(ch) = key.code {
-            match self.pending {
-                PendingKey::G if ch == 'g' => {
-                    self.clear_pending();
-                    return vec![AppEvent::Cursor(CursorEvent::MoveToFirstLine)];
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('d') => {
+                    return vec![AppEvent::Cursor(CursorEvent::HalfPageDown)];
                 }
-                PendingKey::D if ch == 'd' => {
-                    self.clear_pending();
-                    return vec![AppEvent::Buffer(BufferEvent::DeleteLine {
-                        line: cursor.line,
-                    })];
-                }
-                PendingKey::FindForward => {
-                    self.clear_pending();
-                    return vec![AppEvent::Cursor(CursorEvent::FindForward(ch))];
-                }
-                PendingKey::FindBackward => {
-                    self.clear_pending();
-                    return vec![AppEvent::Cursor(CursorEvent::FindBackward(ch))];
-                }
-                PendingKey::TillForward => {
-                    self.clear_pending();
-                    return vec![AppEvent::Cursor(CursorEvent::TillForward(ch))];
-                }
-                PendingKey::TillBackward => {
-                    self.clear_pending();
-                    return vec![AppEvent::Cursor(CursorEvent::TillBackward(ch))];
+                KeyCode::Char('u') => {
+                    return vec![AppEvent::Cursor(CursorEvent::HalfPageUp)];
                 }
                 _ => {}
             }
+        }
+
+        if let KeyCode::Char(ch) = key.code
+            && self.pending != PendingKey::None
+            && let Some(events) = resolve_pending(self.pending, ch, cursor)
+        {
+            self.clear_pending();
+            return events;
         }
 
         if self.pending != PendingKey::None {
             self.clear_pending();
         }
 
+        if let KeyCode::Char(ch) = key.code
+            && let Some(pending) = PendingKey::starter(ch)
+        {
+            self.pending = pending;
+            return vec![];
+        }
+
         let mut events = vec![];
 
         match key.code {
-            KeyCode::Char('g') => {
-                self.pending = PendingKey::G;
-                return events;
-            }
-            KeyCode::Char('d') => {
-                self.pending = PendingKey::D;
-                return events;
-            }
-            KeyCode::Char('f') => {
-                self.pending = PendingKey::FindForward;
-                return events;
-            }
-            KeyCode::Char('F') => {
-                self.pending = PendingKey::FindBackward;
-                return events;
-            }
-            KeyCode::Char('t') => {
-                self.pending = PendingKey::TillForward;
-                return events;
-            }
-            KeyCode::Char('T') => {
-                self.pending = PendingKey::TillBackward;
-                return events;
-            }
             KeyCode::Char('v') => events.push(AppEvent::ChangeToMode(EditorMode::Visual)),
             KeyCode::Char('i') => events.push(AppEvent::ChangeToMode(EditorMode::Insert)),
+            KeyCode::Char('I') => {
+                events.push(AppEvent::Cursor(CursorEvent::MoveToFirstNonBlank));
+                events.push(AppEvent::ChangeToMode(EditorMode::Insert));
+            }
             KeyCode::Char('a') => {
                 events.push(AppEvent::Cursor(CursorEvent::MoveRight));
                 events.push(AppEvent::ChangeToMode(EditorMode::Insert));
             }
+            KeyCode::Char('A') => {
+                events.push(AppEvent::Cursor(CursorEvent::MoveToLineEnd));
+                events.push(AppEvent::ChangeToMode(EditorMode::Insert));
+            }
             KeyCode::Char('o') => {
                 events.push(AppEvent::Buffer(BufferEvent::OpenLineBelow {
-                    line: cursor.line,
+                    line: cursor.line(),
                 }));
                 events.push(AppEvent::ChangeToMode(EditorMode::Insert));
             }
             KeyCode::Char('O') => {
                 events.push(AppEvent::Buffer(BufferEvent::OpenLineAbove {
-                    line: cursor.line,
+                    line: cursor.line(),
                 }));
                 events.push(AppEvent::ChangeToMode(EditorMode::Insert));
             }
@@ -135,9 +105,15 @@ impl Mode for NormalMode {
             KeyCode::Char('x') => events.push(AppEvent::Buffer(BufferEvent::DeleteForwardChar {
                 position: cursor,
             })),
-            KeyCode::Char('u') => events.push(AppEvent::Buffer(BufferEvent::Undo)),
+            KeyCode::Char('p') => {
+                events.push(AppEvent::Register(RegisterEvent::PasteAfter { cursor }));
+            }
+            KeyCode::Char('P') => {
+                events.push(AppEvent::Register(RegisterEvent::PasteBefore { cursor }));
+            }
+            KeyCode::Char('u') => events.push(AppEvent::History(UndoRedoAction::Undo)),
             KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                events.push(AppEvent::Buffer(BufferEvent::Redo));
+                events.push(AppEvent::History(UndoRedoAction::Redo));
             }
             KeyCode::Char('0') => events.push(AppEvent::Cursor(CursorEvent::MoveToLineStart)),
             KeyCode::Char('$') => events.push(AppEvent::Cursor(CursorEvent::MoveToLineEnd)),
@@ -177,6 +153,45 @@ mod tests {
     }
 
     #[test]
+    fn should_emit_yank_line_on_double_y() {
+        let mut mode = NormalMode::new();
+        let pos = Position::new(1, 0);
+
+        assert!(mode.handle_key(key(KeyCode::Char('y')), pos).is_empty());
+
+        assert_eq!(
+            mode.handle_key(key(KeyCode::Char('y')), pos),
+            vec![AppEvent::Register(RegisterEvent::YankLine { line: 1 })]
+        );
+    }
+
+    #[test]
+    fn should_emit_paste_after_on_p() {
+        let mut mode = NormalMode::new();
+        let pos = Position::new(0, 2);
+
+        assert_eq!(
+            mode.handle_key(key(KeyCode::Char('p')), pos),
+            vec![AppEvent::Register(RegisterEvent::PasteAfter {
+                cursor: pos
+            })]
+        );
+    }
+
+    #[test]
+    fn should_emit_paste_before_on_uppercase_p() {
+        let mut mode = NormalMode::new();
+        let pos = Position::new(2, 0);
+
+        assert_eq!(
+            mode.handle_key(key(KeyCode::Char('P')), pos),
+            vec![AppEvent::Register(RegisterEvent::PasteBefore {
+                cursor: pos
+            })]
+        );
+    }
+
+    #[test]
     fn should_emit_move_to_line_start_on_zero() {
         let mut mode = NormalMode::new();
         let events = mode.handle_key(key(KeyCode::Char('0')), Position::new(0, 5));
@@ -212,7 +227,7 @@ mod tests {
                 KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
                 Position::new(0, 0),
             ),
-            vec![AppEvent::Buffer(BufferEvent::Redo)]
+            vec![AppEvent::History(UndoRedoAction::Redo)]
         );
     }
 
@@ -248,7 +263,7 @@ mod tests {
 
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('u')), Position::new(0, 0)),
-            vec![AppEvent::Buffer(BufferEvent::Undo)]
+            vec![AppEvent::History(UndoRedoAction::Undo)]
         );
     }
 
@@ -383,52 +398,206 @@ mod tests {
     }
 
     #[test]
-    fn should_emit_remaining_motion_and_mode_keys() {
+    fn should_emit_move_to_line_end_on_dollar() {
         let mut mode = NormalMode::new();
-        let pos = Position::new(1, 2);
 
         assert_eq!(
-            mode.handle_key(key(KeyCode::Char('$')), pos),
+            mode.handle_key(key(KeyCode::Char('$')), Position::new(1, 2)),
             vec![AppEvent::Cursor(CursorEvent::MoveToLineEnd)]
         );
+    }
+
+    #[test]
+    fn should_emit_move_to_first_non_blank_on_caret() {
+        let mut mode = NormalMode::new();
+
         assert_eq!(
-            mode.handle_key(key(KeyCode::Char('^')), pos),
+            mode.handle_key(key(KeyCode::Char('^')), Position::new(1, 2)),
             vec![AppEvent::Cursor(CursorEvent::MoveToFirstNonBlank)]
         );
+    }
+
+    #[test]
+    fn should_emit_move_to_last_line_on_uppercase_g() {
+        let mut mode = NormalMode::new();
+
         assert_eq!(
-            mode.handle_key(key(KeyCode::Char('G')), pos),
+            mode.handle_key(key(KeyCode::Char('G')), Position::new(1, 2)),
             vec![AppEvent::Cursor(CursorEvent::MoveToLastLine)]
         );
+    }
+
+    #[test]
+    fn should_emit_move_word_backward_on_b() {
+        let mut mode = NormalMode::new();
+
         assert_eq!(
-            mode.handle_key(key(KeyCode::Char('b')), pos),
+            mode.handle_key(key(KeyCode::Char('b')), Position::new(1, 2)),
             vec![AppEvent::Cursor(CursorEvent::MoveWordBackward)]
         );
+    }
+
+    #[test]
+    fn should_emit_move_word_end_on_e() {
+        let mut mode = NormalMode::new();
+
         assert_eq!(
-            mode.handle_key(key(KeyCode::Char('e')), pos),
+            mode.handle_key(key(KeyCode::Char('e')), Position::new(1, 2)),
             vec![AppEvent::Cursor(CursorEvent::MoveWordEnd)]
         );
+    }
+
+    #[test]
+    fn should_emit_move_big_word_backward_on_uppercase_b() {
+        let mut mode = NormalMode::new();
+
         assert_eq!(
-            mode.handle_key(key(KeyCode::Char('B')), pos),
+            mode.handle_key(key(KeyCode::Char('B')), Position::new(1, 2)),
             vec![AppEvent::Cursor(CursorEvent::MoveBigWordBackward)]
         );
+    }
+
+    #[test]
+    fn should_emit_move_big_word_end_on_uppercase_e() {
+        let mut mode = NormalMode::new();
+
         assert_eq!(
-            mode.handle_key(key(KeyCode::Char('E')), pos),
+            mode.handle_key(key(KeyCode::Char('E')), Position::new(1, 2)),
             vec![AppEvent::Cursor(CursorEvent::MoveBigWordEnd)]
         );
+    }
+
+    #[test]
+    fn should_emit_move_left_on_h() {
+        let mut mode = NormalMode::new();
+
         assert_eq!(
-            mode.handle_key(key(KeyCode::Char('h')), pos),
+            mode.handle_key(key(KeyCode::Char('h')), Position::new(1, 2)),
             vec![AppEvent::Cursor(CursorEvent::MoveLeft)]
         );
+    }
+
+    #[test]
+    fn should_emit_insert_mode_on_i() {
+        let mut mode = NormalMode::new();
+
         assert_eq!(
-            mode.handle_key(key(KeyCode::Char('i')), pos),
+            mode.handle_key(key(KeyCode::Char('i')), Position::new(1, 2)),
             vec![AppEvent::ChangeToMode(EditorMode::Insert)]
         );
+    }
+
+    #[test]
+    fn should_emit_move_to_first_non_blank_and_insert_mode_on_uppercase_i() {
+        let mut mode = NormalMode::new();
+
+        assert_eq!(
+            mode.handle_key(key(KeyCode::Char('I')), Position::new(1, 4)),
+            vec![
+                AppEvent::Cursor(CursorEvent::MoveToFirstNonBlank),
+                AppEvent::ChangeToMode(EditorMode::Insert),
+            ]
+        );
+    }
+
+    #[test]
+    fn should_emit_move_to_line_end_and_insert_mode_on_uppercase_a() {
+        let mut mode = NormalMode::new();
+
+        assert_eq!(
+            mode.handle_key(key(KeyCode::Char('A')), Position::new(1, 2)),
+            vec![
+                AppEvent::Cursor(CursorEvent::MoveToLineEnd),
+                AppEvent::ChangeToMode(EditorMode::Insert),
+            ]
+        );
+    }
+
+    #[test]
+    fn should_emit_scroll_line_center_on_double_z() {
+        let mut mode = NormalMode::new();
+
+        assert!(
+            mode.handle_key(key(KeyCode::Char('z')), Position::new(10, 0))
+                .is_empty()
+        );
+
+        assert_eq!(
+            mode.handle_key(key(KeyCode::Char('z')), Position::new(10, 0)),
+            vec![AppEvent::Cursor(CursorEvent::ScrollLineCenter)]
+        );
+    }
+
+    #[test]
+    fn should_emit_scroll_line_top_on_zt() {
+        let mut mode = NormalMode::new();
+
+        mode.handle_key(key(KeyCode::Char('z')), Position::new(10, 0));
+
+        assert_eq!(
+            mode.handle_key(key(KeyCode::Char('t')), Position::new(10, 0)),
+            vec![AppEvent::Cursor(CursorEvent::ScrollLineTop)]
+        );
+    }
+
+    #[test]
+    fn should_emit_scroll_line_bottom_on_zb() {
+        let mut mode = NormalMode::new();
+
+        mode.handle_key(key(KeyCode::Char('z')), Position::new(10, 0));
+
+        assert_eq!(
+            mode.handle_key(key(KeyCode::Char('b')), Position::new(10, 0)),
+            vec![AppEvent::Cursor(CursorEvent::ScrollLineBottom)]
+        );
+    }
+
+    #[test]
+    fn should_emit_save_on_ctrl_s() {
+        let mut mode = NormalMode::new();
+
         assert_eq!(
             mode.handle_key(
                 KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
-                pos,
+                Position::new(1, 2),
             ),
             vec![AppEvent::File(FileEvent::Save)]
+        );
+    }
+
+    #[test]
+    fn should_emit_half_page_down_on_ctrl_d() {
+        let mut mode = NormalMode::new();
+
+        assert_eq!(
+            mode.handle_key(
+                KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+                Position::new(0, 0),
+            ),
+            vec![AppEvent::Cursor(CursorEvent::HalfPageDown)]
+        );
+    }
+
+    #[test]
+    fn should_emit_half_page_up_on_ctrl_u() {
+        let mut mode = NormalMode::new();
+
+        assert_eq!(
+            mode.handle_key(
+                KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+                Position::new(0, 0),
+            ),
+            vec![AppEvent::Cursor(CursorEvent::HalfPageUp)]
+        );
+    }
+
+    #[test]
+    fn should_emit_undo_on_plain_u_without_control() {
+        let mut mode = NormalMode::new();
+
+        assert_eq!(
+            mode.handle_key(key(KeyCode::Char('u')), Position::new(0, 0)),
+            vec![AppEvent::History(UndoRedoAction::Undo)]
         );
     }
 

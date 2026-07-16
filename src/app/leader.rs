@@ -3,9 +3,11 @@
 //! Supported chords:
 //! - `Space` `u` `n` → dismiss visible notifications
 //! - `Space` `u` `h` → open notification history
+//! - `Space` `u` `c` → clear notification history
 
 use crate::app::notification::NotificationEvent;
 use crate::event::AppEvent;
+use crate::ui::components::FocusableComponent;
 use crossterm::event::{KeyCode, KeyEvent};
 use std::time::{Duration, Instant};
 
@@ -21,7 +23,7 @@ pub enum LeaderState {
 
 #[derive(Debug)]
 pub struct Leader {
-    pub state: LeaderState,
+    state: LeaderState,
     last_key_at: Option<Instant>,
 }
 
@@ -81,8 +83,12 @@ impl Leader {
                     KeyCode::Char('n') => {
                         vec![AppEvent::Notification(NotificationEvent::DismissVisible)]
                     }
-                    KeyCode::Char('h') => {
-                        vec![AppEvent::Notification(NotificationEvent::OpenHistory)]
+                    KeyCode::Char('h') => vec![
+                        AppEvent::ChangeFocus(FocusableComponent::NotificationHistory),
+                        AppEvent::Notification(NotificationEvent::OpenHistory),
+                    ],
+                    KeyCode::Char('c') => {
+                        vec![AppEvent::Notification(NotificationEvent::ClearHistory)]
                     }
                     _ => vec![],
                 };
@@ -106,6 +112,16 @@ impl Leader {
     pub fn reset(&mut self) {
         self.state = LeaderState::Idle;
         self.last_key_at = None;
+    }
+
+    #[cfg(test)]
+    pub fn state(&self) -> LeaderState {
+        self.state
+    }
+
+    #[cfg(test)]
+    pub fn expire_for_test(&mut self) {
+        self.last_key_at = Some(Instant::now() - LEADER_TIMEOUT - Duration::from_millis(1));
     }
 }
 
@@ -136,7 +152,7 @@ mod tests {
             events.first(),
             Some(AppEvent::Notification(NotificationEvent::DismissVisible))
         ));
-        assert_eq!(leader.state, LeaderState::Idle);
+        assert_eq!(leader.state(), LeaderState::Idle);
     }
 
     #[test]
@@ -147,9 +163,23 @@ mod tests {
         leader.handle_key(key(KeyCode::Char('u')));
         let (_, events) = leader.handle_key(key(KeyCode::Char('h')));
 
+        assert!(events.contains(&AppEvent::ChangeFocus(
+            FocusableComponent::NotificationHistory
+        )));
+        assert!(events.contains(&AppEvent::Notification(NotificationEvent::OpenHistory)));
+    }
+
+    #[test]
+    fn should_clear_history_on_space_u_c() {
+        let mut leader = Leader::new();
+
+        leader.handle_key(key(KeyCode::Char(' ')));
+        leader.handle_key(key(KeyCode::Char('u')));
+        let (_, events) = leader.handle_key(key(KeyCode::Char('c')));
+
         assert!(matches!(
             events.first(),
-            Some(AppEvent::Notification(NotificationEvent::OpenHistory))
+            Some(AppEvent::Notification(NotificationEvent::ClearHistory))
         ));
     }
 
@@ -158,9 +188,9 @@ mod tests {
         let mut leader = Leader::new();
 
         leader.handle_key(key(KeyCode::Char(' ')));
-        leader.last_key_at = Some(Instant::now() - LEADER_TIMEOUT - Duration::from_millis(1));
+        leader.expire_for_test();
         leader.tick();
 
-        assert_eq!(leader.state, LeaderState::Idle);
+        assert_eq!(leader.state(), LeaderState::Idle);
     }
 }

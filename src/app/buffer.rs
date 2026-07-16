@@ -18,6 +18,9 @@ pub enum BufferEvent {
     /// Inserts a character at a given position.
     InsertChar { ch: char, position: Position },
 
+    /// Inserts a string at a given position (paste).
+    InsertText { text: String, position: Position },
+
     /// Deletes a character at a given position.
     DeleteChar { position: Position },
 
@@ -29,12 +32,6 @@ pub enum BufferEvent {
 
     /// Inserts a new line at a given position.
     InsertNewline { position: Position },
-
-    /// Restores the previous buffer snapshot (normal-mode `u`).
-    Undo,
-
-    /// Re-applies the last undone edit (normal-mode `Ctrl+r`).
-    Redo,
 
     /// Opens a new empty line below `line` (normal-mode `o`).
     OpenLineBelow { line: usize },
@@ -57,12 +54,20 @@ impl Buffer {
         }
     }
 
-    /// Returns the full buffer text.
+    /// Returns the full buffer text (used in tests; kept for full-text export).
+    #[allow(dead_code)]
     pub fn content(&self) -> String {
         self.rope.to_string()
     }
 
-    /// Replaces the entire buffer contents.
+    /// Returns whether the buffer ends with a newline character.
+    pub fn ends_with_newline(&self) -> bool {
+        let len = self.rope.len_chars();
+        len > 0 && self.rope.char(len - 1) == '\n'
+    }
+
+    /// Replaces the entire buffer contents (used in tests).
+    #[allow(dead_code)]
     pub fn set_content(&mut self, text: String) {
         self.rope = Rope::from_str(&text);
     }
@@ -72,7 +77,6 @@ impl Buffer {
         let mut events = vec![];
 
         match event {
-            BufferEvent::Undo | BufferEvent::Redo => {}
             BufferEvent::OpenLineBelow { line } => {
                 events.extend(self.open_line_below(line));
             }
@@ -81,6 +85,9 @@ impl Buffer {
             }
             BufferEvent::InsertChar { ch, position } => {
                 events.extend(self.insert_char(ch, position));
+            }
+            BufferEvent::InsertText { text, position } => {
+                events.extend(self.insert_text(text, position));
             }
             BufferEvent::DeleteChar { position } => events.extend(self.delete_char(position)),
             BufferEvent::DeleteForwardChar { position } => {
@@ -99,14 +106,19 @@ impl Buffer {
         self.rope.len_lines()
     }
 
+    /// Returns the buffer size in bytes (UTF-8).
+    pub fn len_bytes(&self) -> usize {
+        self.rope.len_bytes()
+    }
+
     /// Clamps a column position to the visible max column of the given line.
     pub fn clamp_col_position(&self, position: &Position) -> usize {
-        position.col.min(self.max_visible_col(position))
+        position.col().min(self.max_visible_col(position))
     }
 
     /// Returns the maximum visible column in a given line, accounting for trailing newline.
     pub fn max_visible_col(&self, position: &Position) -> usize {
-        let rope_line = self.rope.line(position.line);
+        let rope_line = self.rope.line(position.line());
         let len = rope_line.len_chars();
 
         if len == 0 {
@@ -122,15 +134,41 @@ impl Buffer {
         self.rope.lines()
     }
 
+    /// Returns one rope line as a string (includes trailing `\n` when present in the rope).
+    pub fn line_text(&self, line: usize) -> String {
+        self.rope.line(line).to_string()
+    }
+
+    /// Cheap structural clone of the backing rope for undo snapshots.
+    pub fn rope_snapshot(&self) -> Rope {
+        self.rope.clone()
+    }
+
+    /// Replaces buffer contents from a rope snapshot (no re-parse).
+    pub fn restore_rope(&mut self, rope: Rope) {
+        self.rope = rope;
+    }
+
+    /// Returns a line's text for yanking, always with a trailing newline.
+    pub fn line_yank_text(&self, line: usize) -> String {
+        let mut text = self.rope.line(line).to_string();
+
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+
+        text
+    }
+
     /// Returns the character at a buffer position, if one exists.
     pub fn char_at(&self, position: &Position) -> Option<char> {
-        let line = self.rope.line(position.line);
+        let line = self.rope.line(position.line());
 
-        if position.col >= line.len_chars() {
+        if position.col() >= line.len_chars() {
             return None;
         }
 
-        Some(line.char(position.col))
+        Some(line.char(position.col()))
     }
 
     /// Returns the column of the first non-whitespace character on a line.
@@ -153,11 +191,11 @@ impl Buffer {
     pub fn step_forward(&self, position: Position) -> Option<Position> {
         let max_col = self.max_visible_col(&position);
 
-        if position.col < max_col {
-            return Some(Position::new(position.line, position.col + 1));
+        if position.col() < max_col {
+            return Some(Position::new(position.line(), position.col() + 1));
         }
 
-        let next_line = position.line + 1;
+        let next_line = position.line() + 1;
 
         if next_line < self.len_lines() {
             Some(Position::new(next_line, 0))
@@ -168,12 +206,12 @@ impl Buffer {
 
     /// Steps one character backward. Returns `None` at start of buffer.
     pub fn step_backward(&self, position: Position) -> Option<Position> {
-        if position.col > 0 {
-            return Some(Position::new(position.line, position.col - 1));
+        if position.col() > 0 {
+            return Some(Position::new(position.line(), position.col() - 1));
         }
 
-        if position.line > 0 {
-            let prev_line = position.line - 1;
+        if position.line() > 0 {
+            let prev_line = position.line() - 1;
             let max_col = self.max_visible_col(&Position::new(prev_line, 0));
 
             Some(Position::new(prev_line, max_col))
@@ -187,13 +225,13 @@ impl Buffer {
         self.max_visible_col(&Position::new(line, 0)) == 0
     }
 
-    /// Finds `target` forward on the same line from `from` (exclusive of `from.col`).
+    /// Finds `target` forward on the same line from `from` (exclusive of `from.col()`).
     pub fn find_char_forward_on_line(&self, from: Position, target: char) -> Option<Position> {
         let max_col = self.max_visible_col(&from);
 
-        for col in from.col + 1..max_col {
-            if self.char_at(&Position::new(from.line, col)) == Some(target) {
-                return Some(Position::new(from.line, col));
+        for col in from.col() + 1..max_col {
+            if self.char_at(&Position::new(from.line(), col)) == Some(target) {
+                return Some(Position::new(from.line(), col));
             }
         }
 
@@ -202,9 +240,9 @@ impl Buffer {
 
     /// Finds `target` backward on the same line from `from`.
     pub fn find_char_backward_on_line(&self, from: Position, target: char) -> Option<Position> {
-        for col in (0..from.col).rev() {
-            if self.char_at(&Position::new(from.line, col)) == Some(target) {
-                return Some(Position::new(from.line, col));
+        for col in (0..from.col()).rev() {
+            if self.char_at(&Position::new(from.line(), col)) == Some(target) {
+                return Some(Position::new(from.line(), col));
             }
         }
 
@@ -213,10 +251,10 @@ impl Buffer {
 
     /// Calculates the character index in the rope from a `Position`.
     fn calculate_char_index(&self, position: Position) -> usize {
-        let line_start = self.rope.line_to_char(position.line);
-        let line_len = self.rope.line(position.line).len_chars();
+        let line_start = self.rope.line_to_char(position.line());
+        let line_len = self.rope.line(position.line()).len_chars();
 
-        let clamped_col = position.col.min(line_len);
+        let clamped_col = position.col().min(line_len);
 
         line_start + clamped_col
     }
@@ -229,13 +267,30 @@ impl Buffer {
         vec![AppEvent::Cursor(CursorEvent::MoveRight)]
     }
 
+    /// Inserts a string at the given position and moves the cursor to the end of the insert.
+    fn insert_text(&mut self, text: String, position: Position) -> Vec<AppEvent> {
+        if text.is_empty() {
+            return vec![];
+        }
+
+        let char_index = self.calculate_char_index(position);
+        self.rope.insert(char_index, &text);
+
+        let end = cursor_after_text(position, &text);
+
+        vec![AppEvent::Cursor(CursorEvent::SetPosition {
+            line: end.line(),
+            col: end.col(),
+        })]
+    }
+
     /// Deletes a character at the given position and emits appropriate cursor events.
     fn delete_char(&mut self, position: Position) -> Vec<AppEvent> {
         let mut events = vec![];
 
-        if position.col == 0 && position.line > 0 {
+        if position.col() == 0 && position.line() > 0 {
             self.merge_with_line_above(position, &mut events);
-        } else if position.col > 0 {
+        } else if position.col() > 0 {
             let char_index = self.calculate_char_index(position);
 
             if char_index > 0 {
@@ -249,7 +304,7 @@ impl Buffer {
 
     /// Deletes the character under the cursor; cursor stays in place.
     fn delete_forward_char(&mut self, position: Position) -> Vec<AppEvent> {
-        if position.col >= self.max_visible_col(&position) {
+        if position.col() >= self.max_visible_col(&position) {
             return vec![];
         }
 
@@ -310,9 +365,9 @@ impl Buffer {
 
     /// Merges the current line with the previous one (when deleting at column 0).
     fn merge_with_line_above(&mut self, position: Position, events: &mut Vec<AppEvent>) {
-        let prev_line_len = self.rope.line(position.line - 1).len_chars();
+        let prev_line_len = self.rope.line(position.line() - 1).len_chars();
 
-        let char_index = self.calculate_char_index(Position::new(position.line, 0));
+        let char_index = self.calculate_char_index(Position::new(position.line(), 0));
 
         if char_index > 0 {
             self.rope.remove(char_index - 1..char_index);
@@ -324,7 +379,7 @@ impl Buffer {
             };
 
             events.push(AppEvent::Cursor(CursorEvent::SetLinePosition(
-                position.line - 1,
+                position.line() - 1,
             )));
             events.push(AppEvent::Cursor(CursorEvent::SetColPosition(col_pos)));
         }
@@ -345,6 +400,22 @@ impl Buffer {
     }
 }
 
+fn cursor_after_text(start: Position, text: &str) -> Position {
+    let mut line = start.line();
+    let mut col = start.col();
+
+    for ch in text.chars() {
+        if ch == '\n' {
+            line += 1;
+            col = 0;
+        } else {
+            col += 1;
+        }
+    }
+
+    Position::new(line, col)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,6 +427,66 @@ mod tests {
 
     fn create_buffer_with_text(text: &str) -> Buffer {
         Buffer::new(text.to_string())
+    }
+
+    #[test]
+    fn should_return_line_with_trailing_newline_for_yank() {
+        let buffer = create_buffer_with_text("alpha\nbeta\ngamma");
+
+        assert_eq!(buffer.line_yank_text(0), "alpha\n");
+        assert_eq!(buffer.line_yank_text(1), "beta\n");
+        assert_eq!(buffer.line_yank_text(2), "gamma\n");
+    }
+
+    #[test]
+    fn should_insert_text_at_position_and_move_cursor_to_end() {
+        let mut buffer = create_buffer_with_text("Hello, Zack!");
+
+        let events = buffer.handle_event(BufferEvent::InsertText {
+            text: String::from(" world"),
+            position: pos(0, 5),
+        });
+
+        assert_eq!(buffer.content(), "Hello world, Zack!");
+        assert_eq!(
+            events,
+            vec![AppEvent::Cursor(CursorEvent::SetPosition {
+                line: 0,
+                col: 11,
+            })]
+        );
+    }
+
+    #[test]
+    fn should_insert_multiline_text_and_move_cursor_to_end() {
+        let mut buffer = create_buffer_with_text("ab");
+
+        let events = buffer.handle_event(BufferEvent::InsertText {
+            text: String::from("c\nde"),
+            position: pos(0, 1),
+        });
+
+        assert_eq!(buffer.content(), "ac\ndeb");
+        assert_eq!(
+            events,
+            vec![AppEvent::Cursor(CursorEvent::SetPosition {
+                line: 1,
+                col: 2,
+            })]
+        );
+    }
+
+    #[test]
+    fn should_noop_when_inserting_empty_text() {
+        let mut buffer = create_buffer_with_text("hello");
+
+        let events = buffer.handle_event(BufferEvent::InsertText {
+            text: String::from(""),
+            position: pos(0, 2),
+        });
+
+        assert_eq!(buffer.content(), "hello");
+        assert!(events.is_empty());
     }
 
     #[test]
@@ -556,11 +687,33 @@ mod tests {
     }
 
     #[test]
-    fn should_noop_undo_and_redo_buffer_events() {
-        let mut buffer = create_buffer_with_text("hello");
+    fn should_report_trailing_newline_via_ends_with_newline() {
+        let with_newline = create_buffer_with_text("hello\n");
+        let without_newline = create_buffer_with_text("hello");
 
-        assert!(buffer.handle_event(BufferEvent::Undo).is_empty());
-        assert!(buffer.handle_event(BufferEvent::Redo).is_empty());
-        assert_eq!(buffer.content(), "hello");
+        assert!(with_newline.ends_with_newline());
+        assert!(!without_newline.ends_with_newline());
+    }
+
+    #[test]
+    #[ignore = "manual perf baseline — not a correctness test"]
+    fn perf_baseline_full_content_clone_on_large_buffer() {
+        use std::time::Instant;
+
+        const SIZE_MB: usize = 10;
+        let text = "x".repeat(SIZE_MB * 1024 * 1024);
+        let buffer = create_buffer_with_text(&text);
+
+        let content_start = Instant::now();
+        let _ = buffer.content();
+        let content_elapsed = content_start.elapsed();
+
+        let snapshot_start = Instant::now();
+        let _ = buffer.rope_snapshot();
+        let snapshot_elapsed = snapshot_start.elapsed();
+
+        eprintln!(
+            "10MB buffer — content(): {content_elapsed:?}, rope_snapshot(): {snapshot_elapsed:?}"
+        );
     }
 }
