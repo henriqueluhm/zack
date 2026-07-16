@@ -78,9 +78,11 @@ impl NotificationState {
     }
 
     pub fn visible_notifications(&self) -> Vec<&Notification> {
+        let by_id: HashMap<u64, &Notification> = self.history.iter().map(|n| (n.id, n)).collect();
+
         self.visible
             .iter()
-            .filter_map(|id| self.history.iter().find(|n| n.id == *id))
+            .filter_map(|id| by_id.get(id).copied())
             .collect()
     }
 
@@ -241,5 +243,17 @@ mod tests {
 
         assert_eq!(state.history().len(), MAX_HISTORY);
         assert_eq!(state.history().first().unwrap().message, "msg 5");
+    }
+
+    #[test]
+    fn should_clear_all_history_when_clear_history_event() {
+        let mut state = NotificationState::new();
+
+        state.show(String::from("a"), NotificationLevel::Info);
+        state.show(String::from("b"), NotificationLevel::Error);
+        state.handle_event(NotificationEvent::ClearHistory);
+
+        assert!(state.history().is_empty());
+        assert!(state.visible.is_empty());
     }
 }
