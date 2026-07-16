@@ -2,10 +2,13 @@ use crate::app::buffer::{Buffer, BufferEvent};
 use crate::app::cursor::Cursor;
 use crate::app::file::File;
 use crate::app::leader::Leader;
+use crate::app::modes::insert::InsertMode;
 use crate::app::modes::normal::NormalMode;
-use crate::app::modes::{EditorMode, Mode, change_mode};
+use crate::app::modes::visual::VisualMode;
+use crate::app::modes::{EditorMode, Mode};
 use crate::app::notification::{NotificationEvent, NotificationState};
-use crate::app::undo::{EditSnapshot, UndoHistory};
+use crate::app::register::{Register, RegisterEvent};
+use crate::app::undo::{EditSnapshot, UndoHistory, UndoRedoAction};
 use crate::app::viewport::Viewport;
 use crate::event::CursorEvent;
 use crate::event::{AppEvent, Event, EventHandler};
@@ -23,24 +26,27 @@ pub mod file;
 pub mod leader;
 pub mod modes;
 pub mod notification;
+pub mod register;
 pub mod undo;
 pub mod viewport;
 
 #[derive(Debug)]
 pub struct App {
-    pub running: bool,
-    pub focus: FocusableComponent,
-    pub mode: Box<dyn Mode>,
-    pub cursor: Cursor,
-    pub buffer: Buffer,
-    pub file: File,
-    pub event_handler: EventHandler,
-    pub filename_prompt: FilenamePrompt,
-    pub notifications: NotificationState,
-    pub notification_history: NotificationHistory,
-    pub leader: Leader,
-    pub viewport: Viewport,
-    pub undo: UndoHistory,
+    running: bool,
+    focus: FocusableComponent,
+    mode: Box<dyn Mode>,
+    cursor: Cursor,
+    buffer: Buffer,
+    file: File,
+    event_handler: EventHandler,
+    filename_prompt: FilenamePrompt,
+    notifications: NotificationState,
+    notification_history: NotificationHistory,
+    leader: Leader,
+    viewport: Viewport,
+    view_height: usize,
+    undo: UndoHistory,
+    register: Register,
 }
 
 impl Default for App {
@@ -64,8 +70,46 @@ impl App {
             notification_history: NotificationHistory::new(),
             leader: Leader::new(),
             viewport: Viewport::default(),
+            view_height: 24,
             undo: UndoHistory::new(),
+            register: Register::new(),
         }
+    }
+
+    pub(crate) fn focus(&self) -> FocusableComponent {
+        self.focus
+    }
+
+    pub(crate) fn buffer(&self) -> &Buffer {
+        &self.buffer
+    }
+
+    pub(crate) fn file(&self) -> &File {
+        &self.file
+    }
+
+    pub(crate) fn mode(&self) -> &dyn Mode {
+        self.mode.as_ref()
+    }
+
+    pub(crate) fn viewport(&self) -> &Viewport {
+        &self.viewport
+    }
+
+    pub(crate) fn cursor_position(&self) -> crate::types::position::Position {
+        self.cursor.position()
+    }
+
+    pub(crate) fn filename_prompt(&self) -> &FilenamePrompt {
+        &self.filename_prompt
+    }
+
+    pub(crate) fn notifications(&self) -> &NotificationState {
+        &self.notifications
+    }
+
+    pub(crate) fn notification_history(&self) -> &NotificationHistory {
+        &self.notification_history
     }
 
     pub fn run(mut self, mut terminal: DefaultTerminal) -> color_eyre::Result<()> {
@@ -88,25 +132,26 @@ impl App {
 
     fn render(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        let title = self.file.title_label();
-        let mode_label = self.mode.get_mode_label();
-        let content = Editor::content_area(area, &title, mode_label);
+        let total_lines = self.buffer.len_lines();
+        let text_area = Editor::text_area(area, total_lines);
+        self.view_height = text_area.height as usize;
         self.viewport.ensure_cursor_visible(
-            &self.cursor.position,
-            content.width as usize,
-            content.height as usize,
+            &self.cursor.position(),
+            text_area.width as usize,
+            text_area.height as usize,
         );
 
         frame.render_widget(&*self, area);
 
-        if self.focus == FocusableComponent::Editor {
-            self.cursor.render_cursor(
+        if self.focus == FocusableComponent::Editor
+            && let Err(err) = self.cursor.render_cursor(
                 frame,
                 self.mode.get_current_mode(),
-                &title,
-                mode_label,
+                text_area,
                 &self.viewport,
-            );
+            )
+        {
+            log::warn!("failed to set terminal cursor style: {err}");
         }
     }
 
@@ -114,108 +159,187 @@ impl App {
         match self.event_handler.next()? {
             Event::Tick => self.tick(),
             Event::Crossterm(event) => self.handle_crossterm_event(event),
-            Event::App(event) => self.handle_app_event(event),
         }
 
         Ok(())
     }
 
     fn handle_crossterm_event(&mut self, event: crossterm::event::Event) {
-        if let crossterm::event::Event::Key(key_event) = event {
-            match self.focus {
+        match event {
+            crossterm::event::Event::Paste(text) => self.handle_paste(text),
+            crossterm::event::Event::Key(key_event) => match self.focus {
                 FocusableComponent::FilenamePrompt => {
-                    for event in self.filename_prompt.handle_key(key_event) {
-                        self.event_handler.send(event);
-                    }
+                    let events = self.filename_prompt.handle_key(key_event);
+                    self.dispatch_app_events(events);
                 }
                 FocusableComponent::NotificationHistory => {
                     let history_len = self.notifications.history().len();
-                    for event in self.notification_history.handle_key(key_event, history_len) {
-                        self.event_handler.send(event);
-                    }
+                    let events = self.notification_history.handle_key(key_event, history_len);
+                    self.dispatch_app_events(events);
                 }
                 FocusableComponent::Editor => {
                     if self.mode.get_current_mode() == EditorMode::Normal {
                         let (consumed, events) = self.leader.handle_key(key_event);
                         if consumed {
-                            for event in events {
-                                self.event_handler.send(event);
-                            }
+                            self.dispatch_app_events(events);
                             return;
                         }
                     }
 
-                    for event in self.mode.handle_key(key_event, self.cursor.position) {
-                        self.event_handler.send(event);
-                    }
+                    let cursor_pos = self.cursor.position();
+                    let events = self.mode.handle_key(key_event, cursor_pos);
+                    self.dispatch_app_events(events);
                 }
-            }
+            },
+            _ => {}
         }
     }
 
-    fn handle_app_event(&mut self, event: AppEvent) {
+    fn handle_paste(&mut self, text: String) {
+        if self.focus != FocusableComponent::Editor {
+            return;
+        }
+
+        let cursor_pos = self.cursor.position();
+        let events = self.mode.handle_paste(text, cursor_pos);
+        self.dispatch_app_events(events);
+    }
+
+    fn dispatch_app_events(&mut self, events: impl IntoIterator<Item = AppEvent>) {
+        let mut queue: Vec<AppEvent> = events.into_iter().collect();
+
+        while let Some(event) = queue.pop() {
+            queue.extend(self.apply_app_event(event));
+        }
+    }
+
+    fn apply_app_event(&mut self, event: AppEvent) -> Vec<AppEvent> {
         match event {
-            AppEvent::Cursor(cursor_event) => {
-                let next_events = self.cursor.handle_event(cursor_event, &self.buffer);
-                self.dispatch_multiple_events(next_events);
+            AppEvent::Cursor(cursor_event) => match cursor_event {
+                CursorEvent::HalfPageDown => {
+                    self.viewport
+                        .half_page_down(&mut self.cursor, &self.buffer, self.view_height);
+                    vec![]
+                }
+                CursorEvent::HalfPageUp => {
+                    self.viewport
+                        .half_page_up(&mut self.cursor, &self.buffer, self.view_height);
+                    vec![]
+                }
+                CursorEvent::ScrollLineCenter => {
+                    self.viewport.scroll_cursor_line_center(
+                        &self.cursor,
+                        &self.buffer,
+                        self.view_height,
+                    );
+                    vec![]
+                }
+                CursorEvent::ScrollLineTop => {
+                    self.viewport.scroll_cursor_line_top(
+                        &self.cursor,
+                        &self.buffer,
+                        self.view_height,
+                    );
+                    vec![]
+                }
+                CursorEvent::ScrollLineBottom => {
+                    self.viewport.scroll_cursor_line_bottom(
+                        &self.cursor,
+                        &self.buffer,
+                        self.view_height,
+                    );
+                    vec![]
+                }
+                other => self.cursor.handle_event(other, &self.buffer),
+            },
+
+            AppEvent::Buffer(buffer_event) => {
+                self.undo
+                    .record_before_edit(self.buffer.rope_snapshot(), self.cursor.position());
+                self.file.mark_dirty();
+                self.buffer.handle_event(buffer_event)
             }
 
-            AppEvent::Buffer(buffer_event) => match buffer_event {
-                BufferEvent::Undo => self.undo_last_edit(),
-                BufferEvent::Redo => self.redo_last_edit(),
-                other => {
-                    self.undo
-                        .record_before_edit(self.buffer.content(), self.cursor.position);
-                    let next_events = self.buffer.handle_event(other);
-                    self.file.mark_dirty();
-                    self.dispatch_multiple_events(next_events);
+            AppEvent::History(action) => match action {
+                UndoRedoAction::Undo => {
+                    self.undo_last_edit();
+                    vec![]
+                }
+                UndoRedoAction::Redo => {
+                    self.redo_last_edit();
+                    vec![]
                 }
             },
 
-            AppEvent::File(file_event) => {
-                let next_events = self.file.handle_event(file_event, &self.buffer);
-                self.dispatch_multiple_events(next_events);
+            AppEvent::File(file_event) => self.file.handle_event(file_event, &self.buffer),
+
+            AppEvent::ChangeFocus(component) => {
+                self.focus = component;
+                vec![]
             }
 
-            AppEvent::ChangeFocus(component) => self.focus = component,
-
-            AppEvent::ChangeToMode(new_mode) => change_mode(new_mode, self),
+            AppEvent::ChangeToMode(new_mode) => {
+                self.set_editor_mode(new_mode);
+                vec![]
+            }
 
             AppEvent::Notification(notification_event) => {
                 self.handle_notification_event(notification_event);
+                vec![]
             }
 
-            AppEvent::Quit => self.quit(),
+            AppEvent::Register(register_event) => self.handle_register_event(register_event),
+
+            AppEvent::Quit => {
+                self.quit();
+                vec![]
+            }
         }
     }
 
+    fn set_editor_mode(&mut self, mode: EditorMode) {
+        self.mode = match mode {
+            EditorMode::Insert => Box::new(InsertMode),
+            EditorMode::Normal => Box::new(NormalMode::new()),
+            EditorMode::Visual => Box::new(VisualMode),
+        };
+    }
+
     fn handle_notification_event(&mut self, event: NotificationEvent) {
-        match &event {
-            NotificationEvent::OpenHistory => {
-                self.notification_history.reset_scroll();
-                self.focus = FocusableComponent::NotificationHistory;
-            }
-            NotificationEvent::CloseHistory
-                if self.focus == FocusableComponent::NotificationHistory =>
-            {
-                self.focus = FocusableComponent::Editor;
-            }
-            _ => {}
+        if matches!(event, NotificationEvent::OpenHistory) {
+            self.notification_history.reset_scroll();
         }
 
         self.notifications.handle_event(event);
     }
 
-    fn dispatch_multiple_events(&mut self, events: Vec<AppEvent>) {
-        for event in events {
-            self.event_handler.send(event);
+    fn handle_register_event(&mut self, event: RegisterEvent) -> Vec<AppEvent> {
+        match event {
+            RegisterEvent::YankLine { line } => {
+                self.register.yank_line(&self.buffer, line);
+                vec![]
+            }
+            RegisterEvent::PasteAfter { cursor } => self
+                .register
+                .paste_after(&self.buffer, cursor)
+                .map(|(text, position)| {
+                    vec![AppEvent::Buffer(BufferEvent::InsertText { text, position })]
+                })
+                .unwrap_or_default(),
+            RegisterEvent::PasteBefore { cursor } => self
+                .register
+                .paste_before(&self.buffer, cursor)
+                .map(|(text, position)| {
+                    vec![AppEvent::Buffer(BufferEvent::InsertText { text, position })]
+                })
+                .unwrap_or_default(),
         }
     }
 
     fn undo_last_edit(&mut self) {
         let current = EditSnapshot {
-            text: self.buffer.content(),
-            cursor: self.cursor.position,
+            rope: self.buffer.rope_snapshot(),
+            cursor: self.cursor.position(),
         };
         let Some(snapshot) = self.undo.undo(current) else {
             return;
@@ -225,8 +349,8 @@ impl App {
 
     fn redo_last_edit(&mut self) {
         let current = EditSnapshot {
-            text: self.buffer.content(),
-            cursor: self.cursor.position,
+            rope: self.buffer.rope_snapshot(),
+            cursor: self.cursor.position(),
         };
         let Some(snapshot) = self.undo.redo(current) else {
             return;
@@ -235,12 +359,12 @@ impl App {
     }
 
     fn apply_snapshot(&mut self, snapshot: EditSnapshot) {
-        self.buffer.set_content(snapshot.text);
+        self.buffer.restore_rope(snapshot.rope);
         self.file.mark_dirty();
         let _ = self.cursor.handle_event(
             CursorEvent::SetPosition {
-                line: snapshot.cursor.line,
-                col: snapshot.cursor.col,
+                line: snapshot.cursor.line(),
+                col: snapshot.cursor.col(),
             },
             &self.buffer,
         );
@@ -250,97 +374,190 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::buffer::BufferEvent;
+    use crate::app::undo::UndoRedoAction;
+    use crate::event::RegisterEvent;
     use crate::types::position::Position;
+
+    fn set_cursor(app: &mut App, line: usize, col: usize) {
+        app.dispatch_app_events([AppEvent::Cursor(CursorEvent::SetPosition { line, col })]);
+    }
+
+    #[test]
+    fn should_move_cursor_synchronously_after_insert_char() {
+        let mut app = App::new(String::from("hello"), None);
+
+        app.dispatch_app_events([AppEvent::Buffer(BufferEvent::InsertChar {
+            ch: 'x',
+            position: Position::new(0, 0),
+        })]);
+
+        assert_eq!(app.buffer().content(), "xhello");
+        assert_eq!(app.cursor.position(), Position::new(0, 1));
+    }
+
+    #[test]
+    fn should_insert_large_pasted_text_in_one_edit() {
+        let mut app = App::new(String::from(""), None);
+        let paste = "lorem ipsum ".repeat(10_000);
+
+        app.dispatch_app_events([AppEvent::Buffer(BufferEvent::InsertText {
+            text: paste.clone(),
+            position: Position::new(0, 0),
+        })]);
+
+        assert_eq!(app.buffer().content(), paste);
+        assert_eq!(
+            app.cursor.position(),
+            Position::new(0, paste.chars().count())
+        );
+    }
 
     #[test]
     fn should_undo_last_buffer_edit_and_restore_cursor() {
         let mut app = App::new(String::from("hello"), None);
-        app.cursor.position = Position::new(0, 5);
+        set_cursor(&mut app, 0, 5);
 
-        app.handle_app_event(AppEvent::Buffer(BufferEvent::InsertChar {
-            char: '!',
+        app.dispatch_app_events([AppEvent::Buffer(BufferEvent::InsertChar {
+            ch: '!',
             position: Position::new(0, 5),
-        }));
+        })]);
 
-        assert_eq!(app.buffer.content(), "hello!");
+        assert_eq!(app.buffer().content(), "hello!");
 
-        app.handle_app_event(AppEvent::Buffer(BufferEvent::Undo));
+        app.dispatch_app_events([AppEvent::History(UndoRedoAction::Undo)]);
 
-        assert_eq!(app.buffer.content(), "hello");
-        assert_eq!(app.cursor.position, Position::new(0, 5));
+        assert_eq!(app.buffer().content(), "hello");
+        assert_eq!(app.cursor.position(), Position::new(0, 5));
     }
 
     #[test]
     fn should_redo_last_undone_edit() {
         let mut app = App::new(String::from("hello"), None);
-        app.cursor.position = Position::new(0, 5);
+        set_cursor(&mut app, 0, 5);
 
-        app.handle_app_event(AppEvent::Buffer(BufferEvent::InsertChar {
-            char: '!',
+        app.dispatch_app_events([AppEvent::Buffer(BufferEvent::InsertChar {
+            ch: '!',
             position: Position::new(0, 5),
-        }));
-        app.handle_app_event(AppEvent::Buffer(BufferEvent::Undo));
-        app.handle_app_event(AppEvent::Buffer(BufferEvent::Redo));
+        })]);
+        app.dispatch_app_events([AppEvent::History(UndoRedoAction::Undo)]);
+        app.dispatch_app_events([AppEvent::History(UndoRedoAction::Redo)]);
 
-        assert_eq!(app.buffer.content(), "hello!");
-        assert_eq!(app.cursor.position, Position::new(0, 5));
+        assert_eq!(app.buffer().content(), "hello!");
+        assert_eq!(app.cursor.position(), Position::new(0, 6));
     }
 
     #[test]
     fn should_mark_file_dirty_after_buffer_edit() {
-        let path = std::path::PathBuf::from("test_app_dirty.txt");
-        let _ = std::fs::write(&path, "saved");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("app_dirty.txt");
+        std::fs::write(&path, "saved").expect("write");
         let mut app = App::new(String::from("saved"), Some(path.clone()));
 
-        assert!(!app.file.dirty);
+        assert!(!app.file().is_dirty());
 
-        app.handle_app_event(AppEvent::Buffer(BufferEvent::InsertChar {
-            char: '!',
+        app.dispatch_app_events([AppEvent::Buffer(BufferEvent::InsertChar {
+            ch: '!',
             position: Position::new(0, 5),
-        }));
+        })]);
 
-        assert!(app.file.dirty);
-        assert_eq!(app.file.title_label(), "● test_app_dirty.txt");
-
-        let _ = std::fs::remove_file(path);
+        assert!(app.file().is_dirty());
+        assert_eq!(app.file().title_label(), "● app_dirty.txt");
     }
 
     #[test]
     fn should_open_blank_line_below_via_o_key_flow() {
         let mut app = App::new(String::from("hello"), None);
 
-        app.handle_app_event(AppEvent::Buffer(BufferEvent::OpenLineBelow { line: 0 }));
-        app.handle_app_event(AppEvent::ChangeToMode(
-            crate::app::modes::EditorMode::Insert,
-        ));
+        app.dispatch_app_events([
+            AppEvent::Buffer(BufferEvent::OpenLineBelow { line: 0 }),
+            AppEvent::ChangeToMode(crate::app::modes::EditorMode::Insert),
+        ]);
 
-        assert_eq!(app.buffer.content(), "hello\n");
+        assert_eq!(app.buffer().content(), "hello\n");
     }
 
     #[test]
     fn should_noop_undo_when_history_empty() {
         let mut app = App::new(String::from("hello"), None);
 
-        app.handle_app_event(AppEvent::Buffer(BufferEvent::Undo));
+        app.dispatch_app_events([AppEvent::History(UndoRedoAction::Undo)]);
 
-        assert_eq!(app.buffer.content(), "hello");
+        assert_eq!(app.buffer().content(), "hello");
     }
 
     #[test]
     fn should_clear_redo_stack_after_new_edit_following_undo() {
         let mut app = App::new(String::from("hi"), None);
 
-        app.handle_app_event(AppEvent::Buffer(BufferEvent::InsertChar {
-            char: '!',
+        app.dispatch_app_events([AppEvent::Buffer(BufferEvent::InsertChar {
+            ch: '!',
             position: Position::new(0, 2),
-        }));
-        app.handle_app_event(AppEvent::Buffer(BufferEvent::Undo));
-        app.handle_app_event(AppEvent::Buffer(BufferEvent::InsertChar {
-            char: '?',
+        })]);
+        app.dispatch_app_events([AppEvent::History(UndoRedoAction::Undo)]);
+        app.dispatch_app_events([AppEvent::Buffer(BufferEvent::InsertChar {
+            ch: '?',
             position: Position::new(0, 2),
-        }));
+        })]);
 
         assert_eq!(app.undo.redo_len(), 0);
+    }
+
+    #[test]
+    fn should_yank_line_without_modifying_buffer() {
+        let mut app = App::new(String::from("alpha\nbeta\ngamma"), None);
+
+        app.dispatch_app_events([AppEvent::Register(RegisterEvent::YankLine { line: 1 })]);
+
+        assert_eq!(app.buffer().content(), "alpha\nbeta\ngamma");
+    }
+
+    #[test]
+    fn should_paste_yanked_line_below_cursor_on_p() {
+        let mut app = App::new(String::from("alpha\nbeta\ngamma"), None);
+        set_cursor(&mut app, 0, 0);
+
+        app.dispatch_app_events([AppEvent::Register(RegisterEvent::YankLine { line: 1 })]);
+        app.dispatch_app_events([AppEvent::Register(RegisterEvent::PasteAfter {
+            cursor: Position::new(0, 0),
+        })]);
+
+        assert_eq!(app.buffer().content(), "alpha\nbeta\nbeta\ngamma");
+    }
+
+    #[test]
+    fn should_paste_yanked_line_above_cursor_on_uppercase_p() {
+        let mut app = App::new(String::from("alpha\nbeta\ngamma"), None);
+        set_cursor(&mut app, 2, 0);
+
+        app.dispatch_app_events([AppEvent::Register(RegisterEvent::YankLine { line: 1 })]);
+        app.dispatch_app_events([AppEvent::Register(RegisterEvent::PasteBefore {
+            cursor: Position::new(2, 0),
+        })]);
+
+        assert_eq!(app.buffer().content(), "alpha\nbeta\nbeta\ngamma");
+    }
+
+    #[test]
+    fn should_paste_yanked_line_below_last_line_on_p() {
+        let mut app = App::new(String::from("alpha\nbeta\ngamma"), None);
+        set_cursor(&mut app, 2, 0);
+
+        app.dispatch_app_events([AppEvent::Register(RegisterEvent::YankLine { line: 1 })]);
+        app.dispatch_app_events([AppEvent::Register(RegisterEvent::PasteAfter {
+            cursor: Position::new(2, 0),
+        })]);
+
+        assert_eq!(app.buffer().content(), "alpha\nbeta\ngamma\nbeta\n");
+    }
+
+    #[test]
+    fn should_noop_paste_when_register_empty() {
+        let mut app = App::new(String::from("hello"), None);
+
+        app.dispatch_app_events([AppEvent::Register(RegisterEvent::PasteAfter {
+            cursor: Position::new(0, 0),
+        })]);
+
+        assert_eq!(app.buffer().content(), "hello");
     }
 }
