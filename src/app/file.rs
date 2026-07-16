@@ -6,12 +6,12 @@ use crate::{
     event::AppEvent,
     ui::components::FocusableComponent,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub struct File {
-    pub path: Option<PathBuf>,
-    pub dirty: bool,
+    path: Option<PathBuf>,
+    dirty: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,18 +41,26 @@ impl File {
         self.dirty = true;
     }
 
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
     /// Label shown in the editor title bar (filename + dirty indicator).
     pub fn title_label(&self) -> String {
         const DIRTY_PREFIX: &str = "● ";
 
-        match &self.path {
+        match self.path() {
             None => format!("{DIRTY_PREFIX}unsaved"),
             Some(path) => {
                 let name = path
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or("untitled");
-                if self.dirty {
+                if self.is_dirty() {
                     format!("{DIRTY_PREFIX}{name}")
                 } else {
                     name.to_string()
@@ -119,28 +127,32 @@ mod tests {
         Buffer::new(text.to_string())
     }
 
+    fn temp_file_path(name: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(name);
+        (dir, path)
+    }
+
     #[test]
     fn should_create_file_with_none_path() {
         let file = File::default();
 
-        assert!(file.path.is_none());
+        assert!(file.path().is_none());
     }
 
     #[test]
     fn should_create_file_with_some_path() {
-        let path = PathBuf::from("test.txt");
+        let (_dir, path) = temp_file_path("test.txt");
         let file = File::new(Some(path.clone()));
 
-        assert_eq!(file.path, Some(path));
+        assert_eq!(file.path(), Some(path.as_path()));
     }
 
     #[test]
     fn should_return_success_notification_when_saving_to_valid_path() {
-        let path = PathBuf::from("test_save.txt");
+        let (_dir, path) = temp_file_path("save.txt");
         let mut file = File::new(Some(path.clone()));
         let buffer = create_buffer_with_text("Hello, Zack!");
-
-        let _ = std::fs::remove_file(&path);
 
         let events = file.handle_event(FileEvent::Save, &buffer);
 
@@ -150,23 +162,19 @@ mod tests {
             AppEvent::Notification(NotificationEvent::Show {
                 message,
                 level: NotificationLevel::Success,
-            }) if message.contains("test_save.txt")
+            }) if message.contains("save.txt")
         ));
 
         let saved_content = std::fs::read_to_string(&path).expect("File should exist");
 
         assert_eq!(saved_content, "Hello, Zack!");
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn should_update_path_and_save_on_save_as() {
-        let path = PathBuf::from("test_save_as.txt");
+        let (_dir, path) = temp_file_path("save_as.txt");
         let mut file = File::default();
         let buffer = create_buffer_with_text("New content");
-
-        let _ = std::fs::remove_file(&path);
 
         let events = file.handle_event(FileEvent::SaveAs(path.clone()), &buffer);
 
@@ -178,13 +186,11 @@ mod tests {
                 ..
             })
         ));
-        assert_eq!(file.path, Some(path.clone()));
+        assert_eq!(file.path(), Some(path.as_path()));
 
         let saved_content = std::fs::read_to_string(&path).expect("File should exist");
 
         assert_eq!(saved_content, "New content");
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -227,72 +233,67 @@ mod tests {
 
     #[test]
     fn should_show_filename_when_saved_and_clean() {
-        let path = PathBuf::from("test_potato_title.txt");
-        let _ = std::fs::write(&path, "spud");
+        let (_dir, path) = temp_file_path("potato_title.txt");
+        std::fs::write(&path, "spud").expect("write");
 
         let file = File::new(Some(path.clone()));
 
-        assert_eq!(file.title_label(), "test_potato_title.txt");
-
-        let _ = std::fs::remove_file(path);
+        assert_eq!(file.title_label(), "potato_title.txt");
     }
 
     #[test]
     fn should_show_dirty_prefix_when_modified() {
-        let mut file = File::new(Some(PathBuf::from("Potato.txt")));
-        file.dirty = true;
+        let (_dir, path) = temp_file_path("Potato.txt");
+        std::fs::write(&path, "spud").expect("write");
+        let mut file = File::new(Some(path));
+        file.mark_dirty();
 
         assert_eq!(file.title_label(), "● Potato.txt");
     }
 
     #[test]
     fn should_show_dirty_prefix_when_path_given_but_file_missing() {
-        let file = File::new(Some(PathBuf::from("nonexistent_zack_test.txt")));
+        let (_dir, path) = temp_file_path("nonexistent.txt");
 
-        assert!(file.dirty);
-        assert_eq!(file.title_label(), "● nonexistent_zack_test.txt");
+        let file = File::new(Some(path.clone()));
+
+        assert!(file.is_dirty());
+        assert_eq!(file.title_label(), "● nonexistent.txt");
     }
 
     #[test]
     fn should_not_mark_dirty_when_path_exists_on_disk() {
-        let path = PathBuf::from("test_exists_on_disk.txt");
-        let _ = std::fs::write(&path, "hello");
+        let (_dir, path) = temp_file_path("exists_on_disk.txt");
+        std::fs::write(&path, "hello").expect("write");
 
         let file = File::new(Some(path.clone()));
 
-        assert!(!file.dirty);
-        assert_eq!(file.title_label(), "test_exists_on_disk.txt");
-
-        let _ = std::fs::remove_file(path);
+        assert!(!file.is_dirty());
+        assert_eq!(file.title_label(), "exists_on_disk.txt");
     }
 
     #[test]
     fn should_mark_dirty_when_edited() {
-        let path = PathBuf::from("test_mark_dirty.txt");
-        let _ = std::fs::write(&path, "x");
+        let (_dir, path) = temp_file_path("mark_dirty.txt");
+        std::fs::write(&path, "x").expect("write");
         let mut file = File::new(Some(path.clone()));
 
-        assert!(!file.dirty);
+        assert!(!file.is_dirty());
         file.mark_dirty();
-        assert!(file.dirty);
-        assert_eq!(file.title_label(), "● test_mark_dirty.txt");
-
-        let _ = std::fs::remove_file(path);
+        assert!(file.is_dirty());
+        assert_eq!(file.title_label(), "● mark_dirty.txt");
     }
 
     #[test]
     fn should_clear_dirty_on_successful_save() {
-        let path = PathBuf::from("test_dirty_clear.txt");
+        let (_dir, path) = temp_file_path("dirty_clear.txt");
         let mut file = File::new(Some(path.clone()));
         let buffer = create_buffer_with_text("content");
-        file.dirty = true;
+        file.mark_dirty();
 
-        let _ = std::fs::remove_file(&path);
         file.handle_event(FileEvent::Save, &buffer);
 
-        assert!(!file.dirty);
-        assert_eq!(file.title_label(), "test_dirty_clear.txt");
-
-        let _ = std::fs::remove_file(&path);
+        assert!(!file.is_dirty());
+        assert_eq!(file.title_label(), "dirty_clear.txt");
     }
 }
