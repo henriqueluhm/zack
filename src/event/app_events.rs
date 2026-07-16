@@ -11,6 +11,8 @@ pub use crate::app::buffer::BufferEvent;
 pub use crate::app::cursor::CursorEvent;
 pub use crate::app::file::FileEvent;
 pub use crate::app::notification::NotificationEvent;
+pub use crate::app::register::RegisterEvent;
+pub use crate::app::undo::UndoRedoAction;
 
 /// Represents a high-level application event.
 ///
@@ -31,4 +33,8 @@ pub enum AppEvent {
     Quit,
     /// Show, dismiss, or browse user notifications.
     Notification(NotificationEvent),
+    /// Yank or paste via the internal register.
+    Register(RegisterEvent),
+    /// Undo or redo a buffer edit via edit history.
+    History(UndoRedoAction),
 }
