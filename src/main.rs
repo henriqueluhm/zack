@@ -1,5 +1,7 @@
 use app::App;
-use std::{env, path::PathBuf};
+use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+use crossterm::execute;
+use std::{env, io::stdout, path::PathBuf};
 
 mod app;
 mod event;
@@ -24,6 +26,7 @@ fn main() -> color_eyre::Result<()> {
     init_logging();
 
     let terminal = ratatui::init();
+    execute!(stdout(), EnableBracketedPaste)?;
 
     let maybe_path = env::args().nth(1).map(PathBuf::from);
 
@@ -35,6 +38,7 @@ fn main() -> color_eyre::Result<()> {
     let result = App::new(file_content, maybe_path).run(terminal);
 
     ratatui::restore();
+    execute!(stdout(), DisableBracketedPaste)?;
 
     result
 }
