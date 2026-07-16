@@ -173,7 +173,7 @@ impl Editor {
         render_header(layout.header, &title, buf);
         render_horizontal_rule(layout.header_rule, buf);
         render_line_gutter(layout.gutter, scroll_top, view_height, total_lines, buf);
-        
+
         Paragraph::new(text)
             .scroll((0, scroll_left))
             .fg(Color::Gray)
