@@ -19,12 +19,19 @@ impl Widget for &App {
 
         let hide_toasts = matches!(
             self.focus(),
-            FocusableComponent::NotificationHistory | FocusableComponent::FilenamePrompt
+            FocusableComponent::NotificationHistory
+                | FocusableComponent::FilenamePrompt
+                | FocusableComponent::QuitConfirm
         );
         NotificationHistory::render_toasts(self.notifications(), area, buf, hide_toasts);
 
         if self.focus() == FocusableComponent::FilenamePrompt {
             self.filename_prompt().render(area, buf);
+        }
+
+        if self.focus() == FocusableComponent::QuitConfirm {
+            self.quit_confirm()
+                .render(&self.file().display_name(), area, buf);
         }
 
         if self.focus() == FocusableComponent::NotificationHistory {

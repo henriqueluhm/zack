@@ -10,6 +10,9 @@ pub mod editor;
 /// The filename prompt component, used for saving or naming files.
 pub mod filename_prompt;
 
+/// Confirmation dialog shown when quitting with unsaved changes.
+pub mod quit_confirm;
+
 /// Toast stack and notification history modal.
 pub mod notification;
 
@@ -20,4 +23,5 @@ pub enum FocusableComponent {
     Editor,
     FilenamePrompt,
     NotificationHistory,
+    QuitConfirm,
 }

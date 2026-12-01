@@ -10,12 +10,13 @@ use crate::app::notification::{NotificationEvent, NotificationState};
 use crate::app::register::{Register, RegisterEvent};
 use crate::app::undo::{EditSnapshot, UndoHistory, UndoRedoAction};
 use crate::app::viewport::Viewport;
-use crate::event::CursorEvent;
 use crate::event::{AppEvent, Event, EventHandler};
+use crate::event::{CursorEvent, FileEvent};
 use crate::ui::components::FocusableComponent;
 use crate::ui::components::editor::Editor;
 use crate::ui::components::filename_prompt::FilenamePrompt;
 use crate::ui::components::notification::NotificationHistory;
+use crate::ui::components::quit_confirm::QuitConfirm;
 use ratatui::DefaultTerminal;
 use ratatui::Frame;
 use std::path::PathBuf;
@@ -40,6 +41,9 @@ pub struct App {
     file: File,
     event_handler: EventHandler,
     filename_prompt: FilenamePrompt,
+    quit_confirm: QuitConfirm,
+    /// Set by "save and quit" so the app exits once the pending save succeeds.
+    quit_after_save: bool,
     notifications: NotificationState,
     notification_history: NotificationHistory,
     leader: Leader,
@@ -66,6 +70,8 @@ impl App {
             event_handler: EventHandler::new(),
             focus: FocusableComponent::Editor,
             filename_prompt: FilenamePrompt::new(),
+            quit_confirm: QuitConfirm::new(),
+            quit_after_save: false,
             notifications: NotificationState::new(),
             notification_history: NotificationHistory::new(),
             leader: Leader::new(),
@@ -102,6 +108,10 @@ impl App {
 
     pub(crate) fn filename_prompt(&self) -> &FilenamePrompt {
         &self.filename_prompt
+    }
+
+    pub(crate) fn quit_confirm(&self) -> &QuitConfirm {
+        &self.quit_confirm
     }
 
     pub(crate) fn notifications(&self) -> &NotificationState {
@@ -170,6 +180,10 @@ impl App {
             crossterm::event::Event::Key(key_event) => match self.focus {
                 FocusableComponent::FilenamePrompt => {
                     let events = self.filename_prompt.handle_key(key_event);
+                    self.dispatch_app_events(events);
+                }
+                FocusableComponent::QuitConfirm => {
+                    let events = self.quit_confirm.handle_key(key_event);
                     self.dispatch_app_events(events);
                 }
                 FocusableComponent::NotificationHistory => {
@@ -271,9 +285,20 @@ impl App {
                 }
             },
 
-            AppEvent::File(file_event) => self.file.handle_event(file_event, &self.buffer),
+            AppEvent::File(file_event) => {
+                let events = self.file.handle_event(file_event, &self.buffer);
+                if self.quit_after_save && !self.file.is_dirty() {
+                    self.quit();
+                }
+                events
+            }
 
             AppEvent::ChangeFocus(component) => {
+                // Returning to the editor (e.g. cancelling the save-as prompt or a
+                // failed save) abandons any pending "save and quit".
+                if component == FocusableComponent::Editor {
+                    self.quit_after_save = false;
+                }
                 self.focus = component;
                 vec![]
             }
@@ -291,8 +316,23 @@ impl App {
             AppEvent::Register(register_event) => self.handle_register_event(register_event),
 
             AppEvent::Quit => {
+                if self.file.is_dirty() {
+                    self.focus = FocusableComponent::QuitConfirm;
+                } else {
+                    self.quit();
+                }
+                vec![]
+            }
+
+            AppEvent::ForceQuit => {
                 self.quit();
                 vec![]
+            }
+
+            AppEvent::SaveAndQuit => {
+                self.focus = FocusableComponent::Editor;
+                self.quit_after_save = true;
+                vec![AppEvent::File(FileEvent::Save)]
             }
         }
     }
@@ -559,5 +599,116 @@ mod tests {
         })]);
 
         assert_eq!(app.buffer().content(), "hello");
+    }
+
+    fn dirty_app_with_path(dir: &tempfile::TempDir) -> (App, PathBuf) {
+        let path = dir.path().join("quit.txt");
+        std::fs::write(&path, "saved").expect("write");
+        let mut app = App::new(String::from("saved"), Some(path.clone()));
+        app.dispatch_app_events([AppEvent::Buffer(BufferEvent::InsertChar {
+            ch: '!',
+            position: Position::new(0, 5),
+        })]);
+        (app, path)
+    }
+
+    #[test]
+    fn should_quit_immediately_when_clean() {
+        let mut app = App::new(String::from("hello"), None);
+
+        app.dispatch_app_events([AppEvent::Quit]);
+
+        assert!(!app.running);
+    }
+
+    #[test]
+    fn should_show_quit_confirm_when_dirty() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (mut app, _) = dirty_app_with_path(&dir);
+
+        app.dispatch_app_events([AppEvent::Quit]);
+
+        assert!(app.running);
+        assert_eq!(app.focus(), FocusableComponent::QuitConfirm);
+    }
+
+    #[test]
+    fn should_discard_and_quit_on_force_quit() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (mut app, path) = dirty_app_with_path(&dir);
+
+        app.dispatch_app_events([AppEvent::Quit, AppEvent::ForceQuit]);
+
+        assert!(!app.running);
+        assert_eq!(std::fs::read_to_string(path).expect("read"), "saved");
+    }
+
+    #[test]
+    fn should_return_to_editor_on_cancel() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (mut app, _) = dirty_app_with_path(&dir);
+
+        app.dispatch_app_events([AppEvent::Quit]);
+        app.dispatch_app_events([AppEvent::ChangeFocus(FocusableComponent::Editor)]);
+
+        assert!(app.running);
+        assert_eq!(app.focus(), FocusableComponent::Editor);
+    }
+
+    #[test]
+    fn should_save_then_quit_on_save_and_quit() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (mut app, path) = dirty_app_with_path(&dir);
+
+        app.dispatch_app_events([AppEvent::SaveAndQuit]);
+
+        assert!(!app.running);
+        assert_eq!(std::fs::read_to_string(path).expect("read"), "saved!");
+    }
+
+    #[test]
+    fn should_prompt_for_filename_then_quit_after_save_as() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("new.txt");
+        let mut app = App::new(String::from(""), None);
+        app.dispatch_app_events([AppEvent::Buffer(BufferEvent::InsertChar {
+            ch: 'x',
+            position: Position::new(0, 0),
+        })]);
+
+        app.dispatch_app_events([AppEvent::SaveAndQuit]);
+        assert!(app.running);
+        assert_eq!(app.focus(), FocusableComponent::FilenamePrompt);
+
+        app.filename_prompt.input = path.to_string_lossy().into_owned();
+        let events = app
+            .filename_prompt
+            .handle_key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Enter,
+            ));
+        app.dispatch_app_events(events);
+
+        assert!(!app.running);
+        assert_eq!(std::fs::read_to_string(path).expect("read"), "x");
+    }
+
+    #[test]
+    fn should_not_quit_after_cancelling_filename_prompt() {
+        let mut app = App::new(String::from(""), None);
+        app.dispatch_app_events([AppEvent::Buffer(BufferEvent::InsertChar {
+            ch: 'x',
+            position: Position::new(0, 0),
+        })]);
+
+        app.dispatch_app_events([AppEvent::SaveAndQuit]);
+        let events = app
+            .filename_prompt
+            .handle_key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Esc,
+            ));
+        app.dispatch_app_events(events);
+
+        assert!(app.running);
+        assert!(!app.quit_after_save);
     }
 }

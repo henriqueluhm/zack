@@ -29,8 +29,12 @@ pub enum AppEvent {
     ChangeFocus(FocusableComponent),
     /// Switch to a different editor mode (Insert, Normal, etc.).
     ChangeToMode(EditorMode),
-    /// Signal to quit the application.
+    /// Request to quit; asks for confirmation if there are unsaved changes.
     Quit,
+    /// Quit immediately, discarding unsaved changes.
+    ForceQuit,
+    /// Save the file, then quit once the save succeeds.
+    SaveAndQuit,
     /// Show, dismiss, or browse user notifications.
     Notification(NotificationEvent),
     /// Yank or paste via the internal register.

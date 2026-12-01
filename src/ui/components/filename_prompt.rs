@@ -89,9 +89,11 @@ impl FilenamePrompt {
                 } else {
                     let path = PathBuf::from(&self.input);
                     self.input.clear();
+                    // The app's event queue is LIFO: SaveAs runs before the focus change,
+                    // so a pending "save and quit" can complete first.
                     vec![
-                        AppEvent::File(crate::app::file::FileEvent::SaveAs(path)),
                         AppEvent::ChangeFocus(FocusableComponent::Editor),
+                        AppEvent::File(crate::app::file::FileEvent::SaveAs(path)),
                     ]
                 }
             }

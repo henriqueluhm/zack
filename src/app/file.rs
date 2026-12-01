@@ -49,6 +49,15 @@ impl File {
         self.dirty
     }
 
+    /// Bare filename for dialogs and messages (`untitled` when there is no path).
+    pub fn display_name(&self) -> String {
+        self.path()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("untitled")
+            .to_string()
+    }
+
     /// Label shown in the editor title bar (filename + dirty indicator).
     pub fn title_label(&self) -> String {
         const DIRTY_PREFIX: &str = "● ";
