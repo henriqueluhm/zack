@@ -63,7 +63,7 @@ pub(crate) fn paragraph_forward_line(buffer: &Buffer, from_line: usize) -> usize
 #[cfg(test)]
 mod tests {
     use crate::app::buffer::Buffer;
-    use crate::app::cursor::{Cursor, CursorEvent};
+    use crate::app::cursor::{Cursor, CursorEvent, Motion};
 
     fn buffer_with_lines(lines: &[&str]) -> Buffer {
         Buffer::new(lines.join("\n"))
@@ -75,7 +75,7 @@ mod tests {
         let mut cursor = Cursor::new();
         cursor.handle_event(CursorEvent::SetPosition { line: 3, col: 2 }, &buffer);
 
-        cursor.handle_event(CursorEvent::MoveParagraphBackward, &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::ParagraphBackward), &buffer);
 
         assert_eq!(cursor.position().line(), 2);
     }
@@ -85,7 +85,7 @@ mod tests {
         let buffer = buffer_with_lines(&["para1", "line2", "", "para2"]);
         let mut cursor = Cursor::new();
 
-        cursor.handle_event(CursorEvent::MoveParagraphForward, &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::ParagraphForward), &buffer);
 
         assert_eq!(cursor.position().line(), 3);
     }

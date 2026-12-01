@@ -83,7 +83,7 @@ fn find_opening_bracket(
 mod tests {
     use super::*;
     use crate::app::buffer::Buffer;
-    use crate::app::cursor::{Cursor, CursorEvent};
+    use crate::app::cursor::{Cursor, CursorEvent, Motion};
 
     fn buffer_with_lines(lines: &[&str]) -> Buffer {
         Buffer::new(lines.join("\n"))
@@ -94,7 +94,7 @@ mod tests {
         let buffer = buffer_with_lines(&["(hello)"]);
         let mut cursor = Cursor::new();
 
-        cursor.handle_event(CursorEvent::MatchBracket, &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::MatchBracket), &buffer);
 
         assert_eq!(cursor.position(), Position::new(0, 6));
     }
@@ -105,7 +105,7 @@ mod tests {
         let mut cursor = Cursor::new();
         cursor.handle_event(CursorEvent::SetColPosition(6), &buffer);
 
-        cursor.handle_event(CursorEvent::MatchBracket, &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::MatchBracket), &buffer);
 
         assert_eq!(cursor.position(), Position::new(0, 0));
     }

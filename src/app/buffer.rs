@@ -1,8 +1,10 @@
 //! Rope-backed text buffer and [`BufferEvent`] edit operations.
 
+use crate::app::cursor::Motion;
 use crate::{
     event::{AppEvent, CursorEvent},
     types::position::Position,
+    types::range::{Range, RangeKind},
 };
 use ropey::{Rope, iter::Lines};
 
@@ -27,8 +29,8 @@ pub enum BufferEvent {
     /// Deletes the character under the cursor (normal-mode `x`).
     DeleteForwardChar { position: Position },
 
-    /// Deletes an entire line (`dd`).
-    DeleteLine { line: usize },
+    /// Deletes the text covered by a range (`dd`, and later `dw`, `d}`...).
+    DeleteRange(Range),
 
     /// Inserts a new line at a given position.
     InsertNewline { position: Position },
@@ -93,7 +95,7 @@ impl Buffer {
             BufferEvent::DeleteForwardChar { position } => {
                 events.extend(self.delete_forward_char(position))
             }
-            BufferEvent::DeleteLine { line } => events.extend(self.delete_line(line)),
+            BufferEvent::DeleteRange(range) => events.extend(self.delete_range(range)),
             BufferEvent::InsertNewline { position } => {
                 events.extend(self.insert_new_line(position))
             }
@@ -149,15 +151,27 @@ impl Buffer {
         self.rope = rope;
     }
 
-    /// Returns a line's text for yanking, always with a trailing newline.
-    pub fn line_yank_text(&self, line: usize) -> String {
-        let mut text = self.rope.line(line).to_string();
+    /// Returns the text a range covers.
+    ///
+    /// Linewise text always ends with a newline, so pasting it yields whole lines
+    /// even when the range includes the buffer's final line.
+    pub fn text_in(&self, range: &Range) -> String {
+        match range.kind() {
+            RangeKind::Charwise => self.rope.slice(self.charwise_span(range)).to_string(),
+            RangeKind::Linewise => {
+                let first = range.start().line();
+                let last = self.clamp_line(range.end().line());
+                let start = self.rope.line_to_char(first);
+                let end = self.line_end_char(last);
+                let mut text = self.rope.slice(start..end).to_string();
 
-        if !text.ends_with('\n') {
-            text.push('\n');
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+
+                text
+            }
         }
-
-        text
     }
 
     /// Returns the character at a buffer position, if one exists.
@@ -264,7 +278,7 @@ impl Buffer {
         let char_index = self.calculate_char_index(position);
         self.rope.insert_char(char_index, char);
 
-        vec![AppEvent::Cursor(CursorEvent::MoveRight)]
+        vec![AppEvent::Cursor(CursorEvent::Move(Motion::Right))]
     }
 
     /// Inserts a string at the given position and moves the cursor to the end of the insert.
@@ -295,7 +309,7 @@ impl Buffer {
 
             if char_index > 0 {
                 self.rope.remove(char_index - 1..char_index);
-                events.push(AppEvent::Cursor(CursorEvent::MoveLeft));
+                events.push(AppEvent::Cursor(CursorEvent::Move(Motion::Left)));
             }
         }
 
@@ -314,32 +328,70 @@ impl Buffer {
         vec![]
     }
 
-    /// Deletes a full line and repositions the cursor to the next line (or previous if last).
-    fn delete_line(&mut self, line: usize) -> Vec<AppEvent> {
-        let mut events = vec![];
+    /// Deletes the text a range covers and places the cursor where Vim would.
+    fn delete_range(&mut self, range: Range) -> Vec<AppEvent> {
+        match range.kind() {
+            RangeKind::Charwise => {
+                if range.is_empty() {
+                    return vec![];
+                }
 
-        if self.len_lines() == 1 {
-            self.rope = Rope::from_str("");
+                self.rope.remove(self.charwise_span(&range));
 
-            events.push(AppEvent::Cursor(CursorEvent::SetPosition {
-                line: 0,
-                col: 0,
-            }));
+                vec![AppEvent::Cursor(CursorEvent::SetPosition {
+                    line: range.start().line(),
+                    col: range.start().col(),
+                })]
+            }
+            RangeKind::Linewise => self.delete_lines(range.start().line(), range.end().line()),
+        }
+    }
 
-            return events;
+    /// Deletes lines `first..=last`; the cursor lands on the first non-blank of the
+    /// line that takes their place.
+    fn delete_lines(&mut self, first: usize, last: usize) -> Vec<AppEvent> {
+        let last = self.clamp_line(last);
+        let last_buffer_line = self.len_lines().saturating_sub(1);
+        let mut start = self.rope.line_to_char(first);
+        let end = self.line_end_char(last);
+
+        // Deleting through the end of the buffer also takes the newline before the
+        // block, so no empty line is left behind.
+        if last == last_buffer_line && first > 0 {
+            start -= 1;
         }
 
-        let line_start = self.rope.line_to_char(line);
-        let line_len = self.rope.line(line).len_chars();
+        self.rope.remove(start..end);
 
-        self.rope.remove(line_start..line_start + line_len);
+        let line = first.min(self.len_lines().saturating_sub(1));
 
-        let new_line = line.min(self.len_lines().saturating_sub(1));
+        vec![AppEvent::Cursor(CursorEvent::SetPosition {
+            line,
+            col: self.first_non_blank_col(line),
+        })]
+    }
 
-        events.push(AppEvent::Cursor(CursorEvent::SetLinePosition(new_line)));
-        events.push(AppEvent::Cursor(CursorEvent::MoveToLineStart));
+    /// Char index just past `line`, including its newline when it has one.
+    fn line_end_char(&self, line: usize) -> usize {
+        if line + 1 < self.len_lines() {
+            self.rope.line_to_char(line + 1)
+        } else {
+            self.rope.len_chars()
+        }
+    }
 
-        events
+    fn clamp_line(&self, line: usize) -> usize {
+        line.min(self.len_lines().saturating_sub(1))
+    }
+
+    /// Char-index span of a charwise range. The end column is clamped to the line's
+    /// visible text so an inclusive motion past the last character never eats the
+    /// newline.
+    fn charwise_span(&self, range: &Range) -> std::ops::Range<usize> {
+        let end = range.end();
+        let end = Position::new(end.line(), self.clamp_col_position(&end));
+
+        self.calculate_char_index(range.start())..self.calculate_char_index(end)
     }
 
     /// Inserts a blank line below `line` and moves the cursor there.
@@ -351,7 +403,7 @@ impl Buffer {
 
         vec![
             AppEvent::Cursor(CursorEvent::SetLinePosition(line + 1)),
-            AppEvent::Cursor(CursorEvent::MoveToLineStart),
+            AppEvent::Cursor(CursorEvent::Move(Motion::LineStart)),
         ]
     }
 
@@ -360,7 +412,7 @@ impl Buffer {
         let char_index = self.calculate_char_index(Position::new(line, 0));
         self.rope.insert(char_index, "\n");
 
-        vec![AppEvent::Cursor(CursorEvent::MoveToLineStart)]
+        vec![AppEvent::Cursor(CursorEvent::Move(Motion::LineStart))]
     }
 
     /// Merges the current line with the previous one (when deleting at column 0).
@@ -393,8 +445,8 @@ impl Buffer {
 
         self.rope.insert(char_index, "\n");
 
-        events.push(AppEvent::Cursor(CursorEvent::MoveDown));
-        events.push(AppEvent::Cursor(CursorEvent::MoveToLineStart));
+        events.push(AppEvent::Cursor(CursorEvent::Move(Motion::Down)));
+        events.push(AppEvent::Cursor(CursorEvent::Move(Motion::LineStart)));
 
         events
     }
@@ -433,9 +485,115 @@ mod tests {
     fn should_return_line_with_trailing_newline_for_yank() {
         let buffer = create_buffer_with_text("alpha\nbeta\ngamma");
 
-        assert_eq!(buffer.line_yank_text(0), "alpha\n");
-        assert_eq!(buffer.line_yank_text(1), "beta\n");
-        assert_eq!(buffer.line_yank_text(2), "gamma\n");
+        assert_eq!(buffer.text_in(&Range::line(0)), "alpha\n");
+        assert_eq!(buffer.text_in(&Range::line(1)), "beta\n");
+        assert_eq!(buffer.text_in(&Range::line(2)), "gamma\n");
+    }
+
+    #[test]
+    fn should_return_charwise_text_across_lines() {
+        let buffer = create_buffer_with_text("alpha\nbeta");
+        let range = Range::new(pos(0, 3), pos(1, 2), RangeKind::Charwise);
+
+        assert_eq!(buffer.text_in(&range), "ha\nbe");
+    }
+
+    #[test]
+    fn should_return_multiple_lines_for_linewise_range() {
+        let buffer = create_buffer_with_text("a\nb\nc");
+        let range = Range::new(pos(0, 0), pos(1, 0), RangeKind::Linewise);
+
+        assert_eq!(buffer.text_in(&range), "a\nb\n");
+    }
+
+    #[test]
+    fn should_delete_charwise_range_and_move_cursor_to_start() {
+        let mut buffer = create_buffer_with_text("foo bar baz");
+        let range = Range::new(pos(0, 4), pos(0, 8), RangeKind::Charwise);
+
+        let events = buffer.handle_event(BufferEvent::DeleteRange(range));
+
+        assert_eq!(buffer.content(), "foo baz");
+        assert_eq!(
+            events,
+            vec![AppEvent::Cursor(CursorEvent::SetPosition {
+                line: 0,
+                col: 4
+            })]
+        );
+    }
+
+    #[test]
+    fn should_join_lines_when_charwise_range_spans_newline() {
+        let mut buffer = create_buffer_with_text("alpha\nbeta");
+        let range = Range::new(pos(0, 3), pos(1, 2), RangeKind::Charwise);
+
+        buffer.handle_event(BufferEvent::DeleteRange(range));
+
+        assert_eq!(buffer.content(), "alpta");
+    }
+
+    #[test]
+    fn should_not_delete_newline_when_charwise_end_overshoots_line() {
+        let mut buffer = create_buffer_with_text("abc\ndef");
+        let range = Range::new(pos(0, 1), pos(0, 9), RangeKind::Charwise);
+
+        buffer.handle_event(BufferEvent::DeleteRange(range));
+
+        assert_eq!(buffer.content(), "a\ndef");
+    }
+
+    #[test]
+    fn should_noop_on_empty_charwise_range() {
+        let mut buffer = create_buffer_with_text("abc");
+        let range = Range::new(pos(0, 1), pos(0, 1), RangeKind::Charwise);
+
+        let events = buffer.handle_event(BufferEvent::DeleteRange(range));
+
+        assert_eq!(buffer.content(), "abc");
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn should_delete_multiple_lines_for_linewise_range() {
+        let mut buffer = create_buffer_with_text("a\nb\nc\nd");
+        let range = Range::new(pos(1, 0), pos(2, 0), RangeKind::Linewise);
+
+        buffer.handle_event(BufferEvent::DeleteRange(range));
+
+        assert_eq!(buffer.content(), "a\nd");
+    }
+
+    #[test]
+    fn should_not_leave_empty_line_when_deleting_last_line() {
+        let mut buffer = create_buffer_with_text("alpha\nbeta\ngamma");
+
+        let events = buffer.handle_event(BufferEvent::DeleteRange(Range::line(2)));
+
+        assert_eq!(buffer.content(), "alpha\nbeta");
+        assert_eq!(
+            events,
+            vec![AppEvent::Cursor(CursorEvent::SetPosition {
+                line: 1,
+                col: 0
+            })]
+        );
+    }
+
+    #[test]
+    fn should_place_cursor_on_first_non_blank_after_linewise_delete() {
+        let mut buffer = create_buffer_with_text("a\n  b");
+
+        let events = buffer.handle_event(BufferEvent::DeleteRange(Range::line(0)));
+
+        assert_eq!(buffer.content(), "  b");
+        assert_eq!(
+            events,
+            vec![AppEvent::Cursor(CursorEvent::SetPosition {
+                line: 0,
+                col: 2
+            })]
+        );
     }
 
     #[test]
@@ -501,7 +659,10 @@ mod tests {
         let text = buffer.content();
 
         assert_eq!(text, "xHello, Zack!");
-        assert_eq!(events, vec![AppEvent::Cursor(CursorEvent::MoveRight)]);
+        assert_eq!(
+            events,
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::Right))]
+        );
     }
 
     #[test]
@@ -517,8 +678,8 @@ mod tests {
         assert_eq!(lines[0], "Hello\n");
 
         assert!(lines[1].starts_with(", Zack!"));
-        assert!(events.contains(&AppEvent::Cursor(CursorEvent::MoveDown)));
-        assert!(events.contains(&AppEvent::Cursor(CursorEvent::MoveToLineStart)));
+        assert!(events.contains(&AppEvent::Cursor(CursorEvent::Move(Motion::Down))));
+        assert!(events.contains(&AppEvent::Cursor(CursorEvent::Move(Motion::LineStart))));
     }
 
     #[test]
@@ -612,17 +773,23 @@ mod tests {
     fn should_delete_entire_line_with_delete_line() {
         let mut buffer = create_buffer_with_text("alpha\nbeta\ngamma");
 
-        let events = buffer.handle_event(BufferEvent::DeleteLine { line: 1 });
+        let events = buffer.handle_event(BufferEvent::DeleteRange(Range::line(1)));
 
         assert_eq!(buffer.content(), "alpha\ngamma");
-        assert!(events.contains(&AppEvent::Cursor(CursorEvent::SetLinePosition(1))));
+        assert_eq!(
+            events,
+            vec![AppEvent::Cursor(CursorEvent::SetPosition {
+                line: 1,
+                col: 0
+            })]
+        );
     }
 
     #[test]
     fn should_clear_buffer_when_deleting_only_line() {
         let mut buffer = create_buffer_with_text("only");
 
-        buffer.handle_event(BufferEvent::DeleteLine { line: 0 });
+        buffer.handle_event(BufferEvent::DeleteRange(Range::line(0)));
 
         assert_eq!(buffer.content(), "");
     }
@@ -664,7 +831,7 @@ mod tests {
 
         assert_eq!(buffer.content(), "hello\n\nworld");
         assert!(events.contains(&AppEvent::Cursor(CursorEvent::SetLinePosition(1))));
-        assert!(events.contains(&AppEvent::Cursor(CursorEvent::MoveToLineStart)));
+        assert!(events.contains(&AppEvent::Cursor(CursorEvent::Move(Motion::LineStart))));
     }
 
     #[test]
@@ -674,7 +841,7 @@ mod tests {
         let events = buffer.handle_event(BufferEvent::OpenLineAbove { line: 1 });
 
         assert_eq!(buffer.content(), "hello\n\nworld");
-        assert!(events.contains(&AppEvent::Cursor(CursorEvent::MoveToLineStart)));
+        assert!(events.contains(&AppEvent::Cursor(CursorEvent::Move(Motion::LineStart))));
     }
 
     #[test]

@@ -1,11 +1,15 @@
 mod pending;
 
 use super::Mode;
-use crate::event::{AppEvent, BufferEvent, FileEvent, RegisterEvent, UndoRedoAction};
+use super::keys::motion_for_key;
+use crate::app::cursor::Motion;
+use crate::event::{
+    AppEvent, BufferEvent, FileEvent, Operator, OperatorTarget, RegisterEvent, UndoRedoAction,
+};
 use crate::types::position::Position;
 use crate::{app::modes::EditorMode, event::CursorEvent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use pending::{PendingKey, resolve_pending};
+use pending::{PendingKey, Resolution, resolve_pending};
 
 #[derive(Debug, Default)]
 pub struct NormalMode {
@@ -15,10 +19,6 @@ pub struct NormalMode {
 impl NormalMode {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    fn clear_pending(&mut self) {
-        self.pending = PendingKey::None;
     }
 }
 
@@ -44,40 +44,55 @@ impl Mode for NormalMode {
             }
         }
 
-        if let KeyCode::Char(ch) = key.code
-            && self.pending != PendingKey::None
-            && let Some(events) = resolve_pending(self.pending, ch, cursor)
-        {
-            self.clear_pending();
-            return events;
-        }
+        let has_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
         if self.pending != PendingKey::None {
-            self.clear_pending();
+            let pending = std::mem::take(&mut self.pending);
+
+            if let KeyCode::Char(ch) = key.code
+                && !has_ctrl
+            {
+                match resolve_pending(pending, ch) {
+                    Resolution::Done(events) => return events,
+                    Resolution::Continue(next) => {
+                        self.pending = next;
+                        return vec![];
+                    }
+                    // Fall through and handle the key as if nothing was pending.
+                    Resolution::Cancel => {}
+                }
+            }
         }
 
         if let KeyCode::Char(ch) = key.code
-            && let Some(pending) = PendingKey::starter(ch)
+            && !has_ctrl
         {
-            self.pending = pending;
-            return vec![];
+            if let Some(pending) = PendingKey::starter(ch) {
+                self.pending = pending;
+                return vec![];
+            }
+
+            if let Some(motion) = motion_for_key(ch) {
+                return vec![AppEvent::Cursor(CursorEvent::Move(motion))];
+            }
         }
 
         let mut events = vec![];
 
         match key.code {
             KeyCode::Char('v') => events.push(AppEvent::ChangeToMode(EditorMode::Visual)),
+            KeyCode::Char('V') => events.push(AppEvent::ChangeToMode(EditorMode::VisualLine)),
             KeyCode::Char('i') => events.push(AppEvent::ChangeToMode(EditorMode::Insert)),
             KeyCode::Char('I') => {
-                events.push(AppEvent::Cursor(CursorEvent::MoveToFirstNonBlank));
+                events.push(AppEvent::Cursor(CursorEvent::Move(Motion::FirstNonBlank)));
                 events.push(AppEvent::ChangeToMode(EditorMode::Insert));
             }
             KeyCode::Char('a') => {
-                events.push(AppEvent::Cursor(CursorEvent::MoveRight));
+                events.push(AppEvent::Cursor(CursorEvent::Move(Motion::Right)));
                 events.push(AppEvent::ChangeToMode(EditorMode::Insert));
             }
             KeyCode::Char('A') => {
-                events.push(AppEvent::Cursor(CursorEvent::MoveToLineEnd));
+                events.push(AppEvent::Cursor(CursorEvent::Move(Motion::LineEnd)));
                 events.push(AppEvent::ChangeToMode(EditorMode::Insert));
             }
             KeyCode::Char('o') => {
@@ -92,16 +107,6 @@ impl Mode for NormalMode {
                 }));
                 events.push(AppEvent::ChangeToMode(EditorMode::Insert));
             }
-            KeyCode::Char('h') => events.push(AppEvent::Cursor(CursorEvent::MoveLeft)),
-            KeyCode::Char('l') => events.push(AppEvent::Cursor(CursorEvent::MoveRight)),
-            KeyCode::Char('j') => events.push(AppEvent::Cursor(CursorEvent::MoveDown)),
-            KeyCode::Char('k') => events.push(AppEvent::Cursor(CursorEvent::MoveUp)),
-            KeyCode::Char('w') => events.push(AppEvent::Cursor(CursorEvent::MoveWordForward)),
-            KeyCode::Char('b') => events.push(AppEvent::Cursor(CursorEvent::MoveWordBackward)),
-            KeyCode::Char('e') => events.push(AppEvent::Cursor(CursorEvent::MoveWordEnd)),
-            KeyCode::Char('W') => events.push(AppEvent::Cursor(CursorEvent::MoveBigWordForward)),
-            KeyCode::Char('B') => events.push(AppEvent::Cursor(CursorEvent::MoveBigWordBackward)),
-            KeyCode::Char('E') => events.push(AppEvent::Cursor(CursorEvent::MoveBigWordEnd)),
             KeyCode::Char('x') => events.push(AppEvent::Buffer(BufferEvent::DeleteForwardChar {
                 position: cursor,
             })),
@@ -115,13 +120,17 @@ impl Mode for NormalMode {
             KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 events.push(AppEvent::History(UndoRedoAction::Redo));
             }
-            KeyCode::Char('0') => events.push(AppEvent::Cursor(CursorEvent::MoveToLineStart)),
-            KeyCode::Char('$') => events.push(AppEvent::Cursor(CursorEvent::MoveToLineEnd)),
-            KeyCode::Char('^') => events.push(AppEvent::Cursor(CursorEvent::MoveToFirstNonBlank)),
-            KeyCode::Char('G') => events.push(AppEvent::Cursor(CursorEvent::MoveToLastLine)),
-            KeyCode::Char('{') => events.push(AppEvent::Cursor(CursorEvent::MoveParagraphBackward)),
-            KeyCode::Char('}') => events.push(AppEvent::Cursor(CursorEvent::MoveParagraphForward)),
-            KeyCode::Char('%') => events.push(AppEvent::Cursor(CursorEvent::MatchBracket)),
+            KeyCode::Char('D') => events.push(AppEvent::Operate(
+                Operator::Delete,
+                OperatorTarget::Motion(Motion::LineEnd),
+            )),
+            KeyCode::Char('C') if !has_ctrl => events.push(AppEvent::Operate(
+                Operator::Change,
+                OperatorTarget::Motion(Motion::LineEnd),
+            )),
+            KeyCode::Char('Y') => {
+                events.push(AppEvent::Operate(Operator::Yank, OperatorTarget::Line))
+            }
 
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 events.push(AppEvent::File(FileEvent::Save));
@@ -161,7 +170,7 @@ mod tests {
 
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('y')), pos),
-            vec![AppEvent::Register(RegisterEvent::YankLine { line: 1 })]
+            vec![AppEvent::Operate(Operator::Yank, OperatorTarget::Line)]
         );
     }
 
@@ -196,7 +205,10 @@ mod tests {
         let mut mode = NormalMode::new();
         let events = mode.handle_key(key(KeyCode::Char('0')), Position::new(0, 5));
 
-        assert_eq!(events, vec![AppEvent::Cursor(CursorEvent::MoveToLineStart)]);
+        assert_eq!(
+            events,
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::LineStart))]
+        );
     }
 
     #[test]
@@ -204,7 +216,10 @@ mod tests {
         let mut mode = NormalMode::new();
         let events = mode.handle_key(key(KeyCode::Char('w')), Position::new(0, 0));
 
-        assert_eq!(events, vec![AppEvent::Cursor(CursorEvent::MoveWordForward)]);
+        assert_eq!(
+            events,
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::WordForward))]
+        );
     }
 
     #[test]
@@ -214,7 +229,7 @@ mod tests {
 
         assert_eq!(
             events,
-            vec![AppEvent::Cursor(CursorEvent::MoveBigWordForward)]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::BigWordForward))]
         );
     }
 
@@ -291,7 +306,7 @@ mod tests {
         let events = mode.handle_key(key(KeyCode::Char('d')), pos);
         assert_eq!(
             events,
-            vec![AppEvent::Buffer(BufferEvent::DeleteLine { line: 1 })]
+            vec![AppEvent::Operate(Operator::Delete, OperatorTarget::Line)]
         );
     }
 
@@ -305,7 +320,9 @@ mod tests {
         let events = mode.handle_key(char_key('x'), pos);
         assert_eq!(
             events,
-            vec![AppEvent::Cursor(CursorEvent::FindForward('x'))]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::FindForward(
+                'x'
+            )))]
         );
     }
 
@@ -319,7 +336,9 @@ mod tests {
 
         assert_eq!(
             events,
-            vec![AppEvent::Cursor(CursorEvent::FindBackward('o'))]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::FindBackward(
+                'o'
+            )))]
         );
     }
 
@@ -333,7 +352,9 @@ mod tests {
 
         assert_eq!(
             events,
-            vec![AppEvent::Cursor(CursorEvent::TillForward(';'))]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::TillForward(
+                ';'
+            )))]
         );
     }
 
@@ -347,7 +368,10 @@ mod tests {
         );
 
         let second = mode.handle_key(key(KeyCode::Char('g')), Position::new(2, 3));
-        assert_eq!(second, vec![AppEvent::Cursor(CursorEvent::MoveToFirstLine)]);
+        assert_eq!(
+            second,
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::FirstLine))]
+        );
     }
 
     #[test]
@@ -355,9 +379,122 @@ mod tests {
         let mut mode = NormalMode::new();
 
         mode.handle_key(key(KeyCode::Char('d')), Position::new(0, 0));
-        let events = mode.handle_key(key(KeyCode::Char('j')), Position::new(0, 0));
+        let events = mode.handle_key(key(KeyCode::Char('x')), Position::new(0, 0));
 
-        assert_eq!(events, vec![AppEvent::Cursor(CursorEvent::MoveDown)]);
+        assert_eq!(
+            events,
+            vec![AppEvent::Buffer(BufferEvent::DeleteForwardChar {
+                position: Position::new(0, 0)
+            })]
+        );
+    }
+
+    fn keys(mode: &mut NormalMode, chars: &str) -> Vec<AppEvent> {
+        chars
+            .chars()
+            .map(|ch| mode.handle_key(key(KeyCode::Char(ch)), Position::new(0, 0)))
+            .last()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn should_emit_operator_with_motion() {
+        let mut mode = NormalMode::new();
+
+        assert_eq!(
+            keys(&mut mode, "dw"),
+            vec![AppEvent::Operate(
+                Operator::Delete,
+                OperatorTarget::Motion(Motion::WordForward)
+            )]
+        );
+        assert_eq!(
+            keys(&mut mode, "c$"),
+            vec![AppEvent::Operate(
+                Operator::Change,
+                OperatorTarget::Motion(Motion::LineEnd)
+            )]
+        );
+        assert_eq!(
+            keys(&mut mode, "yj"),
+            vec![AppEvent::Operate(
+                Operator::Yank,
+                OperatorTarget::Motion(Motion::Down)
+            )]
+        );
+    }
+
+    #[test]
+    fn should_wait_for_find_char_after_operator() {
+        let mut mode = NormalMode::new();
+
+        assert!(keys(&mut mode, "dt").is_empty());
+        assert_eq!(
+            keys(&mut mode, ")"),
+            vec![AppEvent::Operate(
+                Operator::Delete,
+                OperatorTarget::Motion(Motion::TillForward(')'))
+            )]
+        );
+    }
+
+    #[test]
+    fn should_emit_operator_to_first_line_on_dgg() {
+        let mut mode = NormalMode::new();
+
+        assert_eq!(
+            keys(&mut mode, "dgg"),
+            vec![AppEvent::Operate(
+                Operator::Delete,
+                OperatorTarget::Motion(Motion::FirstLine)
+            )]
+        );
+    }
+
+    #[test]
+    fn should_target_line_on_doubled_change() {
+        let mut mode = NormalMode::new();
+
+        assert_eq!(
+            keys(&mut mode, "cc"),
+            vec![AppEvent::Operate(Operator::Change, OperatorTarget::Line)]
+        );
+    }
+
+    #[test]
+    fn should_map_uppercase_shortcuts_to_operators() {
+        let mut mode = NormalMode::new();
+
+        assert_eq!(
+            keys(&mut mode, "D"),
+            vec![AppEvent::Operate(
+                Operator::Delete,
+                OperatorTarget::Motion(Motion::LineEnd)
+            )]
+        );
+        assert_eq!(
+            keys(&mut mode, "C"),
+            vec![AppEvent::Operate(
+                Operator::Change,
+                OperatorTarget::Motion(Motion::LineEnd)
+            )]
+        );
+        assert_eq!(
+            keys(&mut mode, "Y"),
+            vec![AppEvent::Operate(Operator::Yank, OperatorTarget::Line)]
+        );
+    }
+
+    #[test]
+    fn should_quit_on_ctrl_c_instead_of_starting_change() {
+        let mut mode = NormalMode::new();
+
+        let events = mode.handle_key(
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            Position::new(0, 0),
+        );
+
+        assert_eq!(events, vec![AppEvent::Quit]);
     }
 
     #[test]
@@ -369,7 +506,9 @@ mod tests {
 
         assert_eq!(
             events,
-            vec![AppEvent::Cursor(CursorEvent::FindForward('j'))]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::FindForward(
+                'j'
+            )))]
         );
     }
 
@@ -379,11 +518,15 @@ mod tests {
 
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('{')), Position::new(0, 0)),
-            vec![AppEvent::Cursor(CursorEvent::MoveParagraphBackward)]
+            vec![AppEvent::Cursor(CursorEvent::Move(
+                Motion::ParagraphBackward
+            ))]
         );
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('}')), Position::new(0, 0)),
-            vec![AppEvent::Cursor(CursorEvent::MoveParagraphForward)]
+            vec![AppEvent::Cursor(CursorEvent::Move(
+                Motion::ParagraphForward
+            ))]
         );
     }
 
@@ -393,7 +536,7 @@ mod tests {
 
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('%')), Position::new(0, 0)),
-            vec![AppEvent::Cursor(CursorEvent::MatchBracket)]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::MatchBracket))]
         );
     }
 
@@ -403,7 +546,7 @@ mod tests {
 
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('$')), Position::new(1, 2)),
-            vec![AppEvent::Cursor(CursorEvent::MoveToLineEnd)]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::LineEnd))]
         );
     }
 
@@ -413,7 +556,7 @@ mod tests {
 
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('^')), Position::new(1, 2)),
-            vec![AppEvent::Cursor(CursorEvent::MoveToFirstNonBlank)]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::FirstNonBlank))]
         );
     }
 
@@ -423,7 +566,7 @@ mod tests {
 
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('G')), Position::new(1, 2)),
-            vec![AppEvent::Cursor(CursorEvent::MoveToLastLine)]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::LastLine))]
         );
     }
 
@@ -433,7 +576,7 @@ mod tests {
 
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('b')), Position::new(1, 2)),
-            vec![AppEvent::Cursor(CursorEvent::MoveWordBackward)]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::WordBackward))]
         );
     }
 
@@ -443,7 +586,7 @@ mod tests {
 
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('e')), Position::new(1, 2)),
-            vec![AppEvent::Cursor(CursorEvent::MoveWordEnd)]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::WordEnd))]
         );
     }
 
@@ -453,7 +596,7 @@ mod tests {
 
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('B')), Position::new(1, 2)),
-            vec![AppEvent::Cursor(CursorEvent::MoveBigWordBackward)]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::BigWordBackward))]
         );
     }
 
@@ -463,7 +606,7 @@ mod tests {
 
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('E')), Position::new(1, 2)),
-            vec![AppEvent::Cursor(CursorEvent::MoveBigWordEnd)]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::BigWordEnd))]
         );
     }
 
@@ -473,7 +616,7 @@ mod tests {
 
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('h')), Position::new(1, 2)),
-            vec![AppEvent::Cursor(CursorEvent::MoveLeft)]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::Left))]
         );
     }
 
@@ -494,7 +637,7 @@ mod tests {
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('I')), Position::new(1, 4)),
             vec![
-                AppEvent::Cursor(CursorEvent::MoveToFirstNonBlank),
+                AppEvent::Cursor(CursorEvent::Move(Motion::FirstNonBlank)),
                 AppEvent::ChangeToMode(EditorMode::Insert),
             ]
         );
@@ -507,7 +650,7 @@ mod tests {
         assert_eq!(
             mode.handle_key(key(KeyCode::Char('A')), Position::new(1, 2)),
             vec![
-                AppEvent::Cursor(CursorEvent::MoveToLineEnd),
+                AppEvent::Cursor(CursorEvent::Move(Motion::LineEnd)),
                 AppEvent::ChangeToMode(EditorMode::Insert),
             ]
         );
@@ -611,7 +754,9 @@ mod tests {
 
         assert_eq!(
             events,
-            vec![AppEvent::Cursor(CursorEvent::TillBackward('b'))]
+            vec![AppEvent::Cursor(CursorEvent::Move(Motion::TillBackward(
+                'b'
+            )))]
         );
     }
 }

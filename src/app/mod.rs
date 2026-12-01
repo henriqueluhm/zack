@@ -7,11 +7,13 @@ use crate::app::modes::normal::NormalMode;
 use crate::app::modes::visual::VisualMode;
 use crate::app::modes::{EditorMode, Mode};
 use crate::app::notification::{NotificationEvent, NotificationState};
+use crate::app::operator::{Operator, OperatorTarget, operator_range};
 use crate::app::register::{Register, RegisterEvent};
 use crate::app::undo::{EditSnapshot, UndoHistory, UndoRedoAction};
 use crate::app::viewport::Viewport;
 use crate::event::{AppEvent, Event, EventHandler};
 use crate::event::{CursorEvent, FileEvent};
+use crate::types::range::RangeKind;
 use crate::ui::components::FocusableComponent;
 use crate::ui::components::editor::Editor;
 use crate::ui::components::filename_prompt::FilenamePrompt;
@@ -27,6 +29,7 @@ pub mod file;
 pub mod leader;
 pub mod modes;
 pub mod notification;
+pub mod operator;
 pub mod register;
 pub mod undo;
 pub mod viewport;
@@ -315,6 +318,8 @@ impl App {
 
             AppEvent::Register(register_event) => self.handle_register_event(register_event),
 
+            AppEvent::Operate(operator, target) => self.apply_operator(operator, target),
+
             AppEvent::Quit => {
                 if self.file.is_dirty() {
                     self.focus = FocusableComponent::QuitConfirm;
@@ -341,7 +346,12 @@ impl App {
         self.mode = match mode {
             EditorMode::Insert => Box::new(InsertMode),
             EditorMode::Normal => Box::new(NormalMode::new()),
-            EditorMode::Visual => Box::new(VisualMode),
+            EditorMode::Visual => {
+                Box::new(VisualMode::new(self.cursor.position(), RangeKind::Charwise))
+            }
+            EditorMode::VisualLine => {
+                Box::new(VisualMode::new(self.cursor.position(), RangeKind::Linewise))
+            }
         };
     }
 
@@ -353,12 +363,40 @@ impl App {
         self.notifications.handle_event(event);
     }
 
+    /// Yanks the operator's range, then deletes it (`d`, `c`) and enters Insert
+    /// mode (`c`).
+    fn apply_operator(&mut self, operator: Operator, target: OperatorTarget) -> Vec<AppEvent> {
+        let cursor = self.cursor.position();
+        let Some(range) = operator_range(operator, target, cursor, &self.buffer) else {
+            return vec![];
+        };
+
+        self.register.yank(&self.buffer, &range);
+
+        // The queue is LIFO: the delete (and the cursor move it emits) runs before
+        // the switch to Insert mode.
+        match operator {
+            Operator::Yank => {
+                let start = range.start();
+                vec![AppEvent::Cursor(CursorEvent::SetPosition {
+                    line: start.line(),
+                    col: match range.kind() {
+                        RangeKind::Charwise => start.col(),
+                        RangeKind::Linewise => cursor.col(),
+                    },
+                })]
+            }
+            Operator::Delete if range.is_empty() => vec![],
+            Operator::Delete => vec![AppEvent::Buffer(BufferEvent::DeleteRange(range))],
+            Operator::Change => vec![
+                AppEvent::ChangeToMode(EditorMode::Insert),
+                AppEvent::Buffer(BufferEvent::DeleteRange(range)),
+            ],
+        }
+    }
+
     fn handle_register_event(&mut self, event: RegisterEvent) -> Vec<AppEvent> {
         match event {
-            RegisterEvent::YankLine { line } => {
-                self.register.yank_line(&self.buffer, line);
-                vec![]
-            }
             RegisterEvent::PasteAfter { cursor } => self
                 .register
                 .paste_after(&self.buffer, cursor)
@@ -368,7 +406,7 @@ impl App {
                 .unwrap_or_default(),
             RegisterEvent::PasteBefore { cursor } => self
                 .register
-                .paste_before(&self.buffer, cursor)
+                .paste_before(cursor)
                 .map(|(text, position)| {
                     vec![AppEvent::Buffer(BufferEvent::InsertText { text, position })]
                 })
@@ -546,7 +584,7 @@ mod tests {
     fn should_yank_line_without_modifying_buffer() {
         let mut app = App::new(String::from("alpha\nbeta\ngamma"), None);
 
-        app.dispatch_app_events([AppEvent::Register(RegisterEvent::YankLine { line: 1 })]);
+        app.dispatch_app_events([AppEvent::Operate(Operator::Yank, OperatorTarget::Line)]);
 
         assert_eq!(app.buffer().content(), "alpha\nbeta\ngamma");
     }
@@ -554,9 +592,9 @@ mod tests {
     #[test]
     fn should_paste_yanked_line_below_cursor_on_p() {
         let mut app = App::new(String::from("alpha\nbeta\ngamma"), None);
+        set_cursor(&mut app, 1, 0);
+        app.dispatch_app_events([AppEvent::Operate(Operator::Yank, OperatorTarget::Line)]);
         set_cursor(&mut app, 0, 0);
-
-        app.dispatch_app_events([AppEvent::Register(RegisterEvent::YankLine { line: 1 })]);
         app.dispatch_app_events([AppEvent::Register(RegisterEvent::PasteAfter {
             cursor: Position::new(0, 0),
         })]);
@@ -567,9 +605,9 @@ mod tests {
     #[test]
     fn should_paste_yanked_line_above_cursor_on_uppercase_p() {
         let mut app = App::new(String::from("alpha\nbeta\ngamma"), None);
+        set_cursor(&mut app, 1, 0);
+        app.dispatch_app_events([AppEvent::Operate(Operator::Yank, OperatorTarget::Line)]);
         set_cursor(&mut app, 2, 0);
-
-        app.dispatch_app_events([AppEvent::Register(RegisterEvent::YankLine { line: 1 })]);
         app.dispatch_app_events([AppEvent::Register(RegisterEvent::PasteBefore {
             cursor: Position::new(2, 0),
         })]);
@@ -580,9 +618,9 @@ mod tests {
     #[test]
     fn should_paste_yanked_line_below_last_line_on_p() {
         let mut app = App::new(String::from("alpha\nbeta\ngamma"), None);
+        set_cursor(&mut app, 1, 0);
+        app.dispatch_app_events([AppEvent::Operate(Operator::Yank, OperatorTarget::Line)]);
         set_cursor(&mut app, 2, 0);
-
-        app.dispatch_app_events([AppEvent::Register(RegisterEvent::YankLine { line: 1 })]);
         app.dispatch_app_events([AppEvent::Register(RegisterEvent::PasteAfter {
             cursor: Position::new(2, 0),
         })]);
@@ -710,5 +748,183 @@ mod tests {
 
         assert!(app.running);
         assert!(!app.quit_after_save);
+    }
+
+    fn operate(app: &mut App, operator: Operator, motion: crate::app::cursor::Motion) {
+        app.dispatch_app_events([AppEvent::Operate(operator, OperatorTarget::Motion(motion))]);
+    }
+
+    #[test]
+    fn should_delete_word_with_dw() {
+        let mut app = App::new(String::from("foo bar baz"), None);
+        set_cursor(&mut app, 0, 4);
+
+        operate(
+            &mut app,
+            Operator::Delete,
+            crate::app::cursor::Motion::WordForward,
+        );
+
+        assert_eq!(app.buffer().content(), "foo baz");
+        assert_eq!(app.cursor.position(), Position::new(0, 4));
+    }
+
+    #[test]
+    fn should_change_word_and_enter_insert_mode_with_cw() {
+        let mut app = App::new(String::from("foo bar"), None);
+
+        operate(
+            &mut app,
+            Operator::Change,
+            crate::app::cursor::Motion::WordForward,
+        );
+
+        assert_eq!(app.buffer().content(), " bar");
+        assert_eq!(app.mode().get_current_mode(), EditorMode::Insert);
+        assert_eq!(app.cursor.position(), Position::new(0, 0));
+    }
+
+    #[test]
+    fn should_move_line_with_dd_then_p() {
+        let mut app = App::new(String::from("one\ntwo\nthree"), None);
+
+        app.dispatch_app_events([AppEvent::Operate(Operator::Delete, OperatorTarget::Line)]);
+        app.dispatch_app_events([AppEvent::Register(RegisterEvent::PasteAfter {
+            cursor: app.cursor.position(),
+        })]);
+
+        assert_eq!(app.buffer().content(), "two\none\nthree");
+    }
+
+    #[test]
+    fn should_paste_deleted_word_with_p() {
+        let mut app = App::new(String::from("ab cd"), None);
+
+        operate(
+            &mut app,
+            Operator::Delete,
+            crate::app::cursor::Motion::WordForward,
+        );
+        app.dispatch_app_events([AppEvent::Register(RegisterEvent::PasteAfter {
+            cursor: app.cursor.position(),
+        })]);
+
+        assert_eq!(app.buffer().content(), "cab d");
+    }
+
+    #[test]
+    fn should_yank_without_modifying_buffer_and_move_to_range_start() {
+        let mut app = App::new(String::from("foo bar"), None);
+        set_cursor(&mut app, 0, 6);
+
+        operate(
+            &mut app,
+            Operator::Yank,
+            crate::app::cursor::Motion::WordBackward,
+        );
+
+        assert_eq!(app.buffer().content(), "foo bar");
+        assert_eq!(app.cursor.position(), Position::new(0, 4));
+        assert!(!app.file().is_dirty());
+    }
+
+    #[test]
+    fn should_undo_operator_delete_in_one_step() {
+        let mut app = App::new(String::from("a\nb\nc"), None);
+
+        operate(&mut app, Operator::Delete, crate::app::cursor::Motion::Down);
+        assert_eq!(app.buffer().content(), "c");
+
+        app.dispatch_app_events([AppEvent::History(UndoRedoAction::Undo)]);
+        assert_eq!(app.buffer().content(), "a\nb\nc");
+    }
+
+    #[test]
+    fn should_noop_when_operator_motion_fails() {
+        let mut app = App::new(String::from("abc"), None);
+
+        operate(
+            &mut app,
+            Operator::Delete,
+            crate::app::cursor::Motion::FindForward('z'),
+        );
+
+        assert_eq!(app.buffer().content(), "abc");
+        assert!(!app.file().is_dirty());
+    }
+
+    fn press(app: &mut App, keys: &str) {
+        for ch in keys.chars() {
+            let key = crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Char(ch));
+            app.handle_crossterm_event(crossterm::event::Event::Key(key));
+        }
+    }
+
+    #[test]
+    fn should_delete_charwise_selection_in_visual_mode() {
+        let mut app = App::new(String::from("foo bar baz"), None);
+        set_cursor(&mut app, 0, 4);
+
+        press(&mut app, "ved");
+
+        assert_eq!(app.buffer().content(), "foo  baz");
+        assert_eq!(app.mode().get_current_mode(), EditorMode::Normal);
+    }
+
+    #[test]
+    fn should_select_backward_from_anchor() {
+        let mut app = App::new(String::from("foo bar"), None);
+        set_cursor(&mut app, 0, 5);
+
+        press(&mut app, "vbd");
+
+        assert_eq!(app.buffer().content(), "foo r");
+    }
+
+    #[test]
+    fn should_delete_lines_in_visual_line_mode() {
+        let mut app = App::new(String::from("a\nb\nc\nd"), None);
+        set_cursor(&mut app, 1, 0);
+
+        press(&mut app, "Vjd");
+
+        assert_eq!(app.buffer().content(), "a\nd");
+    }
+
+    #[test]
+    fn should_change_selection_and_enter_insert_mode() {
+        let mut app = App::new(String::from("foo bar"), None);
+
+        press(&mut app, "vec");
+
+        assert_eq!(app.buffer().content(), " bar");
+        assert_eq!(app.mode().get_current_mode(), EditorMode::Insert);
+    }
+
+    #[test]
+    fn should_yank_selection_and_paste_it() {
+        let mut app = App::new(String::from("foo bar"), None);
+
+        press(&mut app, "veyP");
+
+        assert_eq!(app.buffer().content(), "foofoo bar");
+    }
+
+    #[test]
+    fn should_highlight_selection_when_rendering() {
+        use ratatui::widgets::Widget;
+
+        let mut app = App::new(String::from("hello world"), None);
+        press(&mut app, "vl");
+        let area = ratatui::layout::Rect::new(0, 0, 40, 10);
+        let text = Editor::text_area(area, app.buffer().len_lines());
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+
+        (&app).render(area, &mut buf);
+
+        let bg = |x: u16| buf[(text.x + x, text.y)].bg;
+        assert_eq!(bg(0), ratatui::style::Color::DarkGray);
+        assert_eq!(bg(1), ratatui::style::Color::DarkGray);
+        assert_ne!(bg(2), ratatui::style::Color::DarkGray);
     }
 }

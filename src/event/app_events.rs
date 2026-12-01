@@ -11,6 +11,7 @@ pub use crate::app::buffer::BufferEvent;
 pub use crate::app::cursor::CursorEvent;
 pub use crate::app::file::FileEvent;
 pub use crate::app::notification::NotificationEvent;
+pub use crate::app::operator::{Operator, OperatorTarget};
 pub use crate::app::register::RegisterEvent;
 pub use crate::app::undo::UndoRedoAction;
 
@@ -39,6 +40,8 @@ pub enum AppEvent {
     Notification(NotificationEvent),
     /// Yank or paste via the internal register.
     Register(RegisterEvent),
+    /// Apply an operator (`d`, `c`, `y`) to the text a target covers.
+    Operate(Operator, OperatorTarget),
     /// Undo or redo a buffer edit via edit history.
     History(UndoRedoAction),
 }

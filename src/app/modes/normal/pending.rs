@@ -1,59 +1,94 @@
-//! Two-key chord resolution for normal mode (`gg`, `dd`, `f`/`t` targets, etc.).
+//! Multi-key sequences in normal mode: `gg`, `zz`, `f{char}`, and operators
+//! followed by a motion (`dw`, `cfx`, `ygg`, `dd`).
 
-use crate::event::{AppEvent, BufferEvent, CursorEvent, RegisterEvent};
-use crate::types::position::Position;
+use crate::app::cursor::Motion;
+use crate::app::modes::keys::{FindKind, motion_for_key};
+use crate::event::{AppEvent, CursorEvent, Operator, OperatorTarget};
 
+/// Keys typed so far in an unfinished sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum PendingKey {
     #[default]
     None,
+    /// `g`, waiting for `g`.
     G,
-    D,
-    FindForward,
-    FindBackward,
-    TillForward,
-    TillBackward,
-    Y,
+    /// `z`, waiting for `z`, `t` or `b`.
     Z,
+    /// `f`/`F`/`t`/`T`, waiting for the character to find.
+    Find(FindKind),
+    /// `d`/`c`/`y`, waiting for a motion or the same key again.
+    Operator(Operator),
+    /// `dg`, waiting for the second `g`.
+    OperatorG(Operator),
+    /// `df`, waiting for the character to find.
+    OperatorFind(Operator, FindKind),
+}
+
+/// Outcome of feeding one key to a pending sequence.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Resolution {
+    /// The sequence is complete.
+    Done(Vec<AppEvent>),
+    /// The sequence continues; wait for another key.
+    Continue(PendingKey),
+    /// The key does not continue the sequence; drop it and handle the key normally.
+    Cancel,
 }
 
 impl PendingKey {
+    /// Starts a sequence if `ch` begins one.
     pub(super) fn starter(ch: char) -> Option<Self> {
         match ch {
             'g' => Some(Self::G),
-            'd' => Some(Self::D),
-            'y' => Some(Self::Y),
-            'f' => Some(Self::FindForward),
-            'F' => Some(Self::FindBackward),
-            't' => Some(Self::TillForward),
-            'T' => Some(Self::TillBackward),
             'z' => Some(Self::Z),
-            _ => None,
+            _ => FindKind::from_key(ch)
+                .map(Self::Find)
+                .or_else(|| Operator::from_key(ch).map(Self::Operator)),
         }
     }
 }
 
-pub(super) fn resolve_pending(
-    pending: PendingKey,
-    ch: char,
-    cursor: Position,
-) -> Option<Vec<AppEvent>> {
+fn move_to(motion: Motion) -> Resolution {
+    Resolution::Done(vec![AppEvent::Cursor(CursorEvent::Move(motion))])
+}
+
+fn operate(operator: Operator, target: OperatorTarget) -> Resolution {
+    Resolution::Done(vec![AppEvent::Operate(operator, target)])
+}
+
+pub(super) fn resolve_pending(pending: PendingKey, ch: char) -> Resolution {
     match pending {
-        PendingKey::G if ch == 'g' => Some(vec![AppEvent::Cursor(CursorEvent::MoveToFirstLine)]),
-        PendingKey::D if ch == 'd' => Some(vec![AppEvent::Buffer(BufferEvent::DeleteLine {
-            line: cursor.line(),
-        })]),
-        PendingKey::Y if ch == 'y' => Some(vec![AppEvent::Register(RegisterEvent::YankLine {
-            line: cursor.line(),
-        })]),
-        PendingKey::FindForward => Some(vec![AppEvent::Cursor(CursorEvent::FindForward(ch))]),
-        PendingKey::FindBackward => Some(vec![AppEvent::Cursor(CursorEvent::FindBackward(ch))]),
-        PendingKey::TillForward => Some(vec![AppEvent::Cursor(CursorEvent::TillForward(ch))]),
-        PendingKey::TillBackward => Some(vec![AppEvent::Cursor(CursorEvent::TillBackward(ch))]),
-        PendingKey::Z if ch == 'z' => Some(vec![AppEvent::Cursor(CursorEvent::ScrollLineCenter)]),
-        PendingKey::Z if ch == 't' => Some(vec![AppEvent::Cursor(CursorEvent::ScrollLineTop)]),
-        PendingKey::Z if ch == 'b' => Some(vec![AppEvent::Cursor(CursorEvent::ScrollLineBottom)]),
-        PendingKey::None => None,
-        _ => None,
+        PendingKey::None => Resolution::Cancel,
+        PendingKey::G => match ch {
+            'g' => move_to(Motion::FirstLine),
+            _ => Resolution::Cancel,
+        },
+        PendingKey::Z => match ch {
+            'z' => Resolution::Done(vec![AppEvent::Cursor(CursorEvent::ScrollLineCenter)]),
+            't' => Resolution::Done(vec![AppEvent::Cursor(CursorEvent::ScrollLineTop)]),
+            'b' => Resolution::Done(vec![AppEvent::Cursor(CursorEvent::ScrollLineBottom)]),
+            _ => Resolution::Cancel,
+        },
+        PendingKey::Find(kind) => move_to(kind.motion(ch)),
+        PendingKey::Operator(operator) => {
+            if ch == operator.key() {
+                operate(operator, OperatorTarget::Line)
+            } else if ch == 'g' {
+                Resolution::Continue(PendingKey::OperatorG(operator))
+            } else if let Some(kind) = FindKind::from_key(ch) {
+                Resolution::Continue(PendingKey::OperatorFind(operator, kind))
+            } else if let Some(motion) = motion_for_key(ch) {
+                operate(operator, OperatorTarget::Motion(motion))
+            } else {
+                Resolution::Cancel
+            }
+        }
+        PendingKey::OperatorG(operator) => match ch {
+            'g' => operate(operator, OperatorTarget::Motion(Motion::FirstLine)),
+            _ => Resolution::Cancel,
+        },
+        PendingKey::OperatorFind(operator, kind) => {
+            operate(operator, OperatorTarget::Motion(kind.motion(ch)))
+        }
     }
 }

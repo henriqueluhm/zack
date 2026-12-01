@@ -71,6 +71,28 @@ pub(crate) fn find_prev_word_start(
     None
 }
 
+/// End of the word under `from` (which may be `from` itself).
+///
+/// Returns `None` when `from` is not on a word character.
+pub(crate) fn end_of_current_word(
+    buffer: &Buffer,
+    from: Position,
+    kind: WordBoundary,
+) -> Option<Position> {
+    if !buffer
+        .char_at(&from)
+        .is_some_and(|c| is_word_char_for(kind, c))
+    {
+        return None;
+    }
+
+    if is_word_end_for(buffer, from, kind) {
+        Some(from)
+    } else {
+        find_next_word_end(buffer, from, kind)
+    }
+}
+
 pub(crate) fn find_next_word_end(
     buffer: &Buffer,
     from: Position,
@@ -93,7 +115,7 @@ pub(crate) fn find_next_word_end(
 mod tests {
     use super::*;
     use crate::app::buffer::Buffer;
-    use crate::app::cursor::{Cursor, CursorEvent};
+    use crate::app::cursor::{Cursor, CursorEvent, Motion};
 
     fn buffer_with_lines(lines: &[&str]) -> Buffer {
         Buffer::new(lines.join("\n"))
@@ -104,7 +126,7 @@ mod tests {
         let buffer = buffer_with_lines(&["hello world"]);
         let mut cursor = Cursor::new();
 
-        cursor.handle_event(CursorEvent::MoveWordForward, &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::WordForward), &buffer);
 
         assert_eq!(cursor.position(), Position::new(0, 6));
     }
@@ -115,7 +137,7 @@ mod tests {
         let mut cursor = Cursor::new();
         cursor.handle_event(CursorEvent::SetColPosition(8), &buffer);
 
-        cursor.handle_event(CursorEvent::MoveWordBackward, &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::WordBackward), &buffer);
 
         assert_eq!(cursor.position(), Position::new(0, 6));
     }
@@ -125,7 +147,7 @@ mod tests {
         let buffer = buffer_with_lines(&["hello world"]);
         let mut cursor = Cursor::new();
 
-        cursor.handle_event(CursorEvent::MoveWordEnd, &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::WordEnd), &buffer);
 
         assert_eq!(cursor.position(), Position::new(0, 4));
     }
@@ -135,7 +157,7 @@ mod tests {
         let buffer = buffer_with_lines(&["hello, world"]);
         let mut cursor = Cursor::new();
 
-        cursor.handle_event(CursorEvent::MoveBigWordForward, &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::BigWordForward), &buffer);
 
         assert_eq!(cursor.position(), Position::new(0, 7));
     }
@@ -146,7 +168,7 @@ mod tests {
         let mut cursor = Cursor::new();
         cursor.handle_event(CursorEvent::SetColPosition(11), &buffer);
 
-        cursor.handle_event(CursorEvent::MoveBigWordBackward, &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::BigWordBackward), &buffer);
 
         assert_eq!(cursor.position(), Position::new(0, 7));
     }
@@ -156,7 +178,7 @@ mod tests {
         let buffer = buffer_with_lines(&["hello, world"]);
         let mut cursor = Cursor::new();
 
-        cursor.handle_event(CursorEvent::MoveBigWordEnd, &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::BigWordEnd), &buffer);
 
         assert_eq!(cursor.position(), Position::new(0, 5));
     }
@@ -166,7 +188,7 @@ mod tests {
         let buffer = buffer_with_lines(&["foo bar baz"]);
         let mut cursor = Cursor::new();
 
-        cursor.handle_event(CursorEvent::FindForward('b'), &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::FindForward('b')), &buffer);
 
         assert_eq!(cursor.position(), Position::new(0, 4));
     }
@@ -177,7 +199,7 @@ mod tests {
         let mut cursor = Cursor::new();
         cursor.handle_event(CursorEvent::SetColPosition(8), &buffer);
 
-        cursor.handle_event(CursorEvent::FindBackward('b'), &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::FindBackward('b')), &buffer);
 
         assert_eq!(cursor.position(), Position::new(0, 4));
     }
@@ -187,7 +209,7 @@ mod tests {
         let buffer = buffer_with_lines(&["foo bar"]);
         let mut cursor = Cursor::new();
 
-        cursor.handle_event(CursorEvent::TillForward('b'), &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::TillForward('b')), &buffer);
 
         assert_eq!(cursor.position(), Position::new(0, 3));
     }
@@ -198,7 +220,7 @@ mod tests {
         let mut cursor = Cursor::new();
         cursor.handle_event(CursorEvent::SetColPosition(6), &buffer);
 
-        cursor.handle_event(CursorEvent::TillBackward('b'), &buffer);
+        cursor.handle_event(CursorEvent::Move(Motion::TillBackward('b')), &buffer);
 
         assert_eq!(cursor.position(), Position::new(0, 5));
     }

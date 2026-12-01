@@ -1,4 +1,5 @@
 use super::Mode;
+use crate::app::cursor::Motion;
 use crate::event::{AppEvent, BufferEvent};
 use crate::types::position::Position;
 use crate::{app::modes::EditorMode, event::CursorEvent};
@@ -21,13 +22,13 @@ impl Mode for InsertMode {
 
         match key.code {
             KeyCode::Esc => {
-                events.push(AppEvent::Cursor(CursorEvent::MoveLeft));
+                events.push(AppEvent::Cursor(CursorEvent::Move(Motion::Left)));
                 events.push(AppEvent::ChangeToMode(EditorMode::Normal));
             }
-            KeyCode::Left => events.push(AppEvent::Cursor(CursorEvent::MoveLeft)),
-            KeyCode::Right => events.push(AppEvent::Cursor(CursorEvent::MoveRight)),
-            KeyCode::Up => events.push(AppEvent::Cursor(CursorEvent::MoveUp)),
-            KeyCode::Down => events.push(AppEvent::Cursor(CursorEvent::MoveDown)),
+            KeyCode::Left => events.push(AppEvent::Cursor(CursorEvent::Move(Motion::Left))),
+            KeyCode::Right => events.push(AppEvent::Cursor(CursorEvent::Move(Motion::Right))),
+            KeyCode::Up => events.push(AppEvent::Cursor(CursorEvent::Move(Motion::Up))),
+            KeyCode::Down => events.push(AppEvent::Cursor(CursorEvent::Move(Motion::Down))),
             KeyCode::Backspace => events.push(AppEvent::Buffer(BufferEvent::DeleteChar {
                 position: current_cursor_position,
             })),

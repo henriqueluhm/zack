@@ -4,8 +4,9 @@
 //! editing area of the Zack text editor. It displays the contents of the buffer,
 //! including the current mode and styling.
 
-use crate::app::{App, buffer::Buffer};
+use crate::app::{App, buffer::Buffer, viewport::Viewport};
 use crate::types::position::Position;
+use crate::types::range::{Range, RangeKind};
 use ratatui::{
     buffer::Buffer as RatatuiBuffer,
     layout::{Alignment, Rect},
@@ -180,6 +181,10 @@ impl Editor {
             .bg(Color::Reset)
             .alignment(Alignment::Left)
             .render(layout.text, buf);
+        if let Some(selection) = app.mode().selection(app.cursor_position()) {
+            render_selection(app.buffer(), &selection, layout.text, app.viewport(), buf);
+        }
+
         render_horizontal_rule(layout.footer_rule, buf);
         render_footer(
             layout.footer,
@@ -188,6 +193,60 @@ impl Editor {
             app.buffer().len_bytes(),
             buf,
         );
+    }
+}
+
+/// Highlights the selected cells. Empty lines inside the selection still get one
+/// highlighted cell so the selection reads as continuous.
+fn render_selection(
+    buffer: &Buffer,
+    selection: &Range,
+    text_area: Rect,
+    viewport: &Viewport,
+    buf: &mut RatatuiBuffer,
+) {
+    let style = Style::default().bg(Color::DarkGray).fg(Color::White);
+    let first_visible = viewport.scroll_top;
+    let last_visible = first_visible + text_area.height as usize;
+    let last_line = selection
+        .end()
+        .line()
+        .min(buffer.len_lines().saturating_sub(1));
+
+    for line in
+        selection.start().line().max(first_visible)..=last_line.min(last_visible.saturating_sub(1))
+    {
+        let line_len = buffer.max_visible_col(&Position::new(line, 0));
+        let (from, to) = match selection.kind() {
+            RangeKind::Linewise => (0, line_len.max(1)),
+            RangeKind::Charwise => {
+                let from = if line == selection.start().line() {
+                    selection.start().col()
+                } else {
+                    0
+                };
+                let to = if line == selection.end().line() {
+                    selection.end().col()
+                } else {
+                    line_len + 1
+                };
+
+                (from, to.min(line_len.max(from + 1)))
+            }
+        };
+        let y = text_area.y + (line - first_visible) as u16;
+
+        for col in from.max(viewport.scroll_left)..to {
+            let x = text_area.x as usize + col - viewport.scroll_left;
+
+            if x >= text_area.right() as usize {
+                break;
+            }
+
+            if let Some(cell) = buf.cell_mut((x as u16, y)) {
+                cell.set_style(style);
+            }
+        }
     }
 }
 

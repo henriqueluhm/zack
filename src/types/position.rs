@@ -1,6 +1,7 @@
 //! Zero-based `(line, col)` cursor position in the buffer.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Ordered by line, then column (field order matters for the derived `Ord`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
     line: usize,
     col: usize,
